@@ -15,7 +15,8 @@ work=$(mktemp -d)
 loader=
 trap '[[ -n $loader ]] && kill $loader 2>/dev/null; rm -rf "$work"' EXIT
 flags=(-std=c11 -D_DEFAULT_SOURCE -O2 -Wall -Wextra -Werror -I"$here/../src")
-cc "${flags[@]}" "$here/../payload/installer/installer.c" "$here/../src/install.c" -o "$work/payload"
+cc "${flags[@]}" -I"$here/../payload/common" "$here/../payload/installer/installer.c" "$here/../src/install.c" \
+    "$here/../payload/common/launch.c" -o "$work/payload"
 cc "${flags[@]}" $(pkg-config --cflags sdl2) "$here/install_screen_test_main.c" "$here/../src/install_screen.c" \
     "$here/../src/screen_vk.c" "$here/../src/install.c" $(pkg-config --libs sdl2 vulkan) -lpthread -o "$work/screen"
 fails=0

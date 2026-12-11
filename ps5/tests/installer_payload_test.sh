@@ -9,8 +9,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 dump=${1:?usage: installer_payload_test.sh DUMP_DIR (holding default.xbe)}
 work=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$work"' EXIT
-cc -std=c11 -D_DEFAULT_SOURCE -O2 -Wall -Wextra -Werror -I"$here/../src" \
-    "$here/../payload/installer/installer.c" "$here/../src/install.c" -o "$work/payload"
+cc -std=c11 -D_DEFAULT_SOURCE -O2 -Wall -Wextra -Werror -I"$here/../src" -I"$here/../payload/common" \
+    "$here/../payload/installer/installer.c" "$here/../src/install.c" "$here/../payload/common/launch.c" \
+    -o "$work/payload"
 fails=0
 expect() {  # expect WHAT WANT GOT
     if [[ $2 == "$3" ]]; then echo "ok   $1"; else echo "FAIL $1: want $2, got $3"; fails=$((fails + 1)); fi

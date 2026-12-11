@@ -522,7 +522,7 @@ int install_image(const char *image, const char *game_dir, install_notify_fn not
         return -1;
     }
     if (!progress)
-        notify("San Andreas: installing from %s: %llu files, %llu MB. Keep the title open.",
+        notify("San Andreas: installing from %s: %llu files, %llu MB.",
                shown, (unsigned long long)u.files, (unsigned long long)(u.bytes >> 20));
     snprintf(u.path, sizeof u.path, "%s", partial);
     u.root_len = strlen(u.path);
@@ -617,6 +617,11 @@ int install_prepare(const char *game_dir, const char *dump_dir, install_notify_f
             return INSTALL_ERROR;
         }
         if (rename(path, game_dir) != 0) {
+            if (errno == EXDEV) {       /* another drive: copied by the caller */
+                if ((size_t)snprintf(image, image_size, "%s", path) >= image_size)
+                    return INSTALL_ERROR;
+                return INSTALL_FILES;
+            }
             notify("San Andreas: cannot move %s into place (%s).", path, strerror(errno));
             return INSTALL_ERROR;
         }
@@ -639,6 +644,134 @@ int install_prepare(const char *game_dir, const char *dump_dir, install_notify_f
     return result;
 }
 
+/* ── The disc's files on another drive ─────────────────────────────────── */
+
+typedef struct {
+    install_notify_fn notify;
+    uint64_t bytes, done;
+    int shown;
+    uint8_t *buf;
+    char failed[PATH_LEN];       /* the file a copy failed at */
+} copier;
+
+static int tree_bytes(const char *path, int depth, uint64_t *bytes)
+{
+    struct stat st;
+    DIR *d;
+    struct dirent *e;
+    char child[PATH_LEN];
+    int failed = 0;
+
+    if (lstat(path, &st) != 0)
+        return -1;
+    if (S_ISREG(st.st_mode))
+        *bytes += (uint64_t)st.st_size;
+    if (!S_ISDIR(st.st_mode))
+        return 0;
+    if (depth > DIR_DEPTH || !(d = opendir(path)))
+        return -1;
+    while (!failed && (e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+            continue;
+        failed = (size_t)snprintf(child, sizeof child, "%s/%s", path, e->d_name) >= sizeof child
+                 || tree_bytes(child, depth + 1, bytes) != 0;
+    }
+    closedir(d);
+    return failed ? -1 : 0;
+}
+
+/* Folders and regular files; links and the rest are left out. */
+static int copy_tree(copier *c, const char *from, const char *to, int depth)
+{
+    struct stat st;
+    DIR *d;
+    struct dirent *e;
+    char a[PATH_LEN], b[PATH_LEN];
+    int in, out, failed = 0;
+
+    if (lstat(from, &st) != 0)
+        return -1;
+    if (S_ISDIR(st.st_mode)) {
+        if (depth > DIR_DEPTH || (mkdir(to, 0777) != 0 && errno != EEXIST) || !(d = opendir(from)))
+            return -1;
+        while (!failed && (e = readdir(d)) != NULL) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+                continue;
+            failed = (size_t)snprintf(a, sizeof a, "%s/%s", from, e->d_name) >= sizeof a
+                     || (size_t)snprintf(b, sizeof b, "%s/%s", to, e->d_name) >= sizeof b
+                     || copy_tree(c, a, b, depth + 1) != 0;
+        }
+        closedir(d);
+        return failed ? -1 : 0;
+    }
+    if (!S_ISREG(st.st_mode))
+        return 0;
+    snprintf(c->failed, sizeof c->failed, "%s", from);
+    if ((in = open(from, O_RDONLY)) < 0)
+        return -1;
+    if ((out = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0666)) < 0) {
+        close(in);
+        return -1;
+    }
+    for (;;) {
+        ssize_t n = read(in, c->buf, COPY_CHUNK);
+        if (n == 0)
+            break;
+        if (n < 0 || write_all(out, c->buf, (size_t)n) != 0) {
+            failed = 1;
+            break;
+        }
+        c->done += (uint64_t)n;
+        int quarter = c->bytes ? (int)(c->done * 4 / c->bytes) : 0;
+        if (quarter > c->shown && quarter < 4) {
+            c->shown = quarter;
+            c->notify("San Andreas: installing, %d%% done.", quarter * 25);
+        }
+    }
+    if (close(out) != 0)
+        failed = 1;
+    close(in);
+    return failed ? -1 : 0;
+}
+
+int install_copy_folder(const char *folder, const char *game_dir, install_notify_fn notify,
+                        int remove_source)
+{
+    copier c;
+    char partial[PATH_LEN];
+    int ok;
+
+    memset(&c, 0, sizeof c);
+    c.notify = notify;
+    if (tree_bytes(folder, 0, &c.bytes) != 0) {
+        notify("San Andreas: cannot read %s (%s).", folder, strerror(errno));
+        return -1;
+    }
+    snprintf(partial, sizeof partial, "%s.partial", game_dir);
+    remove_tree(partial, 0);
+    if (!(c.buf = malloc(COPY_CHUNK)))
+        return -1;
+    notify("San Andreas: installing from %s: %llu MB.", folder, (unsigned long long)(c.bytes >> 20));
+    errno = 0;
+    ok = copy_tree(&c, folder, partial, 0) == 0;
+    if (!ok)
+        notify("San Andreas: the install failed at %s (%s).", c.failed,
+               errno ? strerror(errno) : "short copy");
+    free(c.buf);
+    if (ok && rename(partial, game_dir) != 0) {
+        notify("San Andreas: cannot move the game into place (%s).", strerror(errno));
+        ok = 0;
+    }
+    if (!ok) {
+        remove_tree(partial, 0);
+        return -1;
+    }
+    if (remove_source)
+        remove_tree(folder, 0);
+    notify("San Andreas: game installed from the files in %s.", folder);
+    return 0;
+}
+
 int install_game(const char *game_dir, const char *dump_dir, install_notify_fn notify)
 {
     char image[PATH_LEN];
@@ -650,6 +783,8 @@ int install_game(const char *game_dir, const char *dump_dir, install_notify_fn n
         return 1;
     case INSTALL_IMAGE:
         return install_image(image, game_dir, notify, NULL) == 0 ? 2 : -1;
+    case INSTALL_FILES:
+        return install_copy_folder(image, game_dir, notify, 1) == 0 ? 0 : -1;
     default:
         return -1;
     }

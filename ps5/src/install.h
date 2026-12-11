@@ -31,6 +31,8 @@ enum {
     INSTALL_READY   = 0,    /* game_dir holds the release (a folder moved into place counts) */
     INSTALL_NOTHING = 1,    /* no disc files and no image in dump_dir */
     INSTALL_IMAGE   = 3,    /* an image to unpack: its path is in image */
+    INSTALL_FILES   = 4,    /* the disc's files on another drive (no move): the folder is in
+                             * image, for install_copy_folder */
     INSTALL_ERROR   = -1,   /* not the release, or could not be moved (told through notify) */
 };
 
@@ -55,6 +57,12 @@ int install_image(const char *image, const char *game_dir, install_notify_fn not
  * title, past a long unpack, came up with a pad it never heard from
  * (2026-12-10; the next start was fine). The title now has the installer
  * payload start it again (install_screen.c). */
+/* The disc's files in folder (checked by install_prepare) copied to game_dir,
+ * with a notification at each quarter; folder is removed afterwards when
+ * remove_source. 0, or -1 (told through notify; nothing left in game_dir). */
+int install_copy_folder(const char *folder, const char *game_dir, install_notify_fn notify,
+                        int remove_source);
+
 int install_game(const char *game_dir, const char *dump_dir, install_notify_fn notify);
 
 /* 1 when the file at path is the release's default.xbe (title 54540082, its

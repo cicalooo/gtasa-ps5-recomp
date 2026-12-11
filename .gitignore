@@ -11,6 +11,7 @@
 /release/
 # Built payloads
 /ps5/payload/*/*.elf
+/ps5/payload/*/*.o
 # Local tool state
 __pycache__/
 *.pyc

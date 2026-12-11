@@ -16,7 +16,7 @@
   - touch pad swipes for weapons and radio stations.
 - A settings screen for frame rate, draw distance, triggers, vibration, resolution and more.
 - Mod folders: drop-in replacement files and texture packs, without touching your game files.
-- Installs from your own disc's files or disc image, with progress on screen.
+- One payload to send: it installs the title and your game, puts it on the home screen and starts it.
 
 ## Which version of the game you need
 
@@ -44,34 +44,37 @@ No game files come with this port. You need your own disc.
 
 ## What you need
 
-- **A jailbroken PS5 that runs homebrew apps from `/data/homebrew/`.** That means a homebrew setup that adds folder titles to the home screen (for example ShadowMountPlus), and a way to copy files to the console (FTP).
-- **A payload loader on port 9021 (etaHEN, elfldr or any other).** Recommended. With one, the install runs at the drive's full speed (about 30 seconds for the whole game on the console's internal drive) and the game starts by itself when it's done. Without one, the install is slower and you start the game again yourself.
+- **A jailbroken PS5 with a payload loader on port 9021** (etaHEN, elfldr or any other), and a way to copy files to the console (FTP, or a USB drive).
+- **A homebrew launcher that puts folder titles from `/data/homebrew/` on the home screen**, such as ShadowMountPlus. The payload asks ShadowMountPlus to scan straight away; any other launcher that watches `/data/homebrew/` works too, at its own pace.
 - **Your own copy of the game, the version [above](#which-version-of-the-game-you-need):** the USA Original Xbox release, as the disc's files or a disc image.
-- **Free space:** the installed game takes about 3 GB. An image needs that much free beside it while it installs, and can be deleted afterwards.
+- **Free space:** the installed game takes about 3 GB on the internal drive. An image needs that much free beside it while it installs, and can be deleted afterwards.
 
 ## Install
 
-1. Download `PPSA99540-<version>.zip` from the Releases page. Copy the `PPSA99540` folder from it to `/data/homebrew/` on your PS5.
-2. Check your copy with `tools/check_dump.py` ([above](#which-version-of-the-game-you-need)). Then put it in `/data/homebrew/PPSA99540/dump/`, in one of these forms:
-   - the disc's files (`default.xbe`, `data`, `models`, `audio`, ...), at the top of `dump/` or in one folder inside it;
-   - the disc image, for example `dump/San Andreas.iso`.
-3. Start **San Andreas (Xbox recomp)** from the home screen. If it doesn't appear, ask your homebrew launcher to scan again.
-4. The first start installs the game:
-   - **Files** are moved into place at once, and the game starts.
-   - **An image** is unpacked, with a progress screen showing how much is done, the speed and the time left.
-     - With a payload loader running, the title closes when the install finishes and starts again by itself.
-     - Without one, it tells you to start it again from the home screen.
+1. **Check your copy** on a PC with `check_dump.py` ([above](#which-version-of-the-game-you-need)).
+2. **Put your game where the payload looks for it.** On the PS5's internal drive that's `/data/gtasa/` (make the folder), or a `gtasa` folder at the top of a USB drive. Either form works:
+   - the disc's files (`default.xbe`, `data`, `models`, `audio`, ...), in `gtasa/` itself or in one folder inside it;
+   - the disc image, for example `gtasa/San Andreas.iso`.
+3. **Send `gtasa-ps5-<version>.elf`** from the Releases page to your payload loader (port 9021). It:
+   - installs the title in `/data/homebrew/PPSA99540/`;
+   - installs the game at the drive's full speed (about 30 seconds from the internal drive), with notifications showing its progress. Files in `/data/gtasa/` are moved into the title; files on a USB drive are copied and left there; an image is unpacked and kept, and you can delete it afterwards;
+   - waits for your homebrew launcher to put **San Andreas (Xbox recomp)** on the home screen;
+   - starts the game.
 
-   You can delete the image afterwards.
+After that, start it from the home screen like any other game. Sending the payload again does no harm: it only installs what is missing or new, and then starts the game.
 
-Every start checks the installed game. If something is wrong, a notification says what.
+Every start checks the installed game. If something is wrong, a notification says what. The payload's log is `/data/homebrew/PPSA99540/.installer/bundle.log`.
 
 ### Updating
 
-Copy the new `PPSA99540` folder over the old one. These stay:
+Close the game, then send the new version's payload. It replaces the title's own files only. These stay:
 - the installed game (`Grand Theft Auto - San Andreas/`);
 - your saves and settings (`userdata/`);
 - your mods (`mods/`).
+
+### Without the payload
+
+The title can also be copied by hand: `PPSA99540-<version>.zip` (built with `ps5/tools/package.sh`) is the same title folder. Copy it to `/data/homebrew/`, put your game in its `dump/` folder, and start it from the home screen. It installs the game itself, with a progress screen.
 
 ## Playing
 

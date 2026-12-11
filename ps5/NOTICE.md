@@ -18,9 +18,12 @@ Written here: `include/malloc.h`, `tools/deps.sh`, `tools/vk-trampolines.py`,
 `tools/deploy.sh`, `tools/package.sh`, `tools/make-title-art.py` and the art it made
 (`sce_sys/icon0.png`, `pic0.dds`, `pic1.dds`: original, no game art), `sce_sys/param.json`
 (from the reference's layout), `src/install.c`, `src/install_screen.c`, `src/screen_vk.c`
-and the installer payload `payload/installer/` (MIT; the launch calls are the console's,
-as payloads that start titles use them; the install screen draws with SDL's 8x8 test
-font, zlib, `src/hostui/font8x8.h`).
+the installer payload `payload/installer/`, the bundle payload `payload/bundle/` (its
+deflate decoder written from RFC 1951; ShadowMountPlus's scan request from that
+project's API documentation, no code from it), `payload/common/` and
+`tools/make_bundle.py` (MIT; the launch calls are the console's, as payloads that start
+titles use them; the install screen draws with SDL's 8x8 test font, zlib,
+`src/hostui/font8x8.h`).
 
 MIT licence text, for the parts above under it:
 

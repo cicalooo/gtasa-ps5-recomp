@@ -25,8 +25,11 @@ goes to `generated/` (gitignored).
 | `patches/xboxrecomp/` | Toolkit fixes, applied in order at configure time by `tools/apply_patches.sh` (never committed into `vendor/`) |
 | `tools/refresh_patch.sh` | Rewrites a toolkit patch from edits made in `vendor/xboxrecomp` |
 | `ps5/` | PlayStation 5 layer: console start-up, SDL2 drivers, CMake glue, build/link/deploy tools ([`ps5/NOTICE.md`](../ps5/NOTICE.md) for where each part comes from) |
+| `ps5/payload/bundle/` | The release: one payload (`gtasa-ps5.elf`) carrying the title folder; installs it, the game, waits for the home screen and starts the title |
 | `ps5/payload/installer/` | The installer payload: unpacks the player's disc image at full speed and starts the title again |
-| `ps5/tools/package.sh` | The release archive, `release/PPSA99540-<version>.zip` |
+| `ps5/payload/common/` | What both payloads share (starting the title) |
+| `ps5/tools/package.sh` | The release: `release/gtasa-ps5-<version>.elf`, and the title folder as `release/PPSA99540-<version>.zip` |
+| `ps5/tools/make_bundle.py` | Packs the title folder into the bundle payload's archive |
 
 ## Build and run (Linux)
 
@@ -456,10 +459,34 @@ Big Smoke cutscene.
 
 ```sh
 ps5/tools/build.sh                 # dist/PPSA99540/
-ps5/tools/package.sh 0.1.0         # release/PPSA99540-0.1.0.zip and .sha256
+ps5/tools/package.sh 0.2.0         # release/gtasa-ps5-0.2.0.elf, release/PPSA99540-0.2.0.zip, .sha256 of each
 ```
 
-The archive is the title folder as players install it: `eboot.bin`, `code.bin`/`code.txt`,
+The release is one payload, `gtasa-ps5-<version>.elf` (`ps5/payload/bundle/`, about 15 MB).
+It carries the title folder as an archive (`ps5/tools/make_bundle.py`: raw deflate per file,
+decoded on the console by `inflate.c`; `code.bin` is stored as the slice of `eboot.bin` it
+is), and when sent to the payload loader:
+
+1. writes the title to `/data/homebrew/PPSA99540` (or over it wherever a launcher's mount or
+   the usual homebrew folders show it), each file beside and renamed over, only when
+   `.installer/bundle-id` differs or a file is missing; never the game, `userdata/`,
+   `mods/`, `env.txt`;
+2. installs the game when missing, with `install.c` at the payload's full speed, from
+   `/data/gtasa/`, the title's `dump/`, then `gtasa/` on `/mnt/usb0-7` and `/mnt/ext0-1`:
+   files are renamed into place, or copied when on another file system (`install_copy_folder`;
+   the source removed unless under `/mnt/`); an image is unpacked and kept;
+3. waits up to 90 s for the title on the home screen (`/user/app/PPSA99540/sce_sys/param.json`),
+   asking ShadowMountPlus to scan (`POST http://127.0.0.1:10101/api/v1/scan`, from its API
+   documentation) every 15 s when it answers. Registering the title itself is left to the
+   launcher: on firmware 12 and later ShadowMountPlus does it through hooks in the shell,
+   so any launcher that scans `/data/homebrew` works and the payload depends on none;
+4. starts the title (`ps5/payload/common/launch.c`, as the installer payload does).
+
+It does nothing while the title runs. Its log is `.installer/bundle.log`.
+`ps5/tests/bundle_test.sh <your dump>` tests it on the host (fresh, again, update, image,
+another drive, no game, wrong game, no launcher, sent twice, damaged).
+
+The zip is the title folder as players install it by hand: `eboot.bin`, `code.bin`/`code.txt`,
 `sce_sys/`, `sce_module/`, `payloads/gtasa-installer.elf`, `assets/`, `licenses/`, an empty
 `dump/` (with its README) and `mods/`, `README.md` and `VERSION.txt`. It never holds
 `env.txt`, `args.txt`, saves, an installed game or any disc file (checked). With no

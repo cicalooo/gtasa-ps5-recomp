@@ -117,10 +117,15 @@ int __wrap_main(int argc, char **argv, char **envp)
             sleep(2);
             return 0;
         }
+    case INSTALL_FILES:     /* dump/ on another drive than the title (a link) */
+        if (install_copy_folder(image, GAME_DIR, notify, 1) == 0)
+            break;
+        sleep(6);
+        return 0;
     case INSTALL_NOTHING:
         notify("San Andreas: no game data.\nPut your own USA Xbox disc's files "
                "(default.xbe, data/, models/, ...) or its image (.iso) in\n"
-               "/data/homebrew/PPSA99540/dump/");
+               "/data/gtasa/ and send gtasa-ps5.elf to your payload loader again.");
         sleep(4);       /* the notification stays up while the title closes */
         return 0;
     default:            /* told why */

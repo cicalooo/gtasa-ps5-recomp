@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # GTA San Andreas (Xbox recomp) for the PlayStation 5 - the release archive.
 #
-#   ps5/tools/package.sh VERSION      -> release/PPSA99540-VERSION.zip and its .sha256
+#   ps5/tools/package.sh VERSION      -> release/gtasa-ps5-VERSION.elf (the release),
+#                                        release/PPSA99540-VERSION.zip, and their .sha256
 #
 # Packs the title folder ps5/tools/build.sh made (dist/PPSA99540) as players
 # install it: the title, the installer payload, the licences, the port's own
-# art, an empty dump/ with its README. Never anything a test console leaves in
+# art, an empty dump/ with its README. The release is one payload that
+# carries that folder and installs it (ps5/payload/bundle, its archive made
+# by make_bundle.py); the zip is the same folder, to copy by hand. Never anything a test console leaves in
 # a title folder (env.txt, args.txt, userdata/, cache/, mods/, the installed
 # game, the installer's job files) and never a game file: dump/ is emptied but
 # for its README, and the archive is checked for any .xbe, .iso or .xiso.
@@ -43,6 +46,13 @@ if find "$out" -iname '*.xbe' -o -iname '*.iso' -o -iname '*.xiso' -o -name env.
     exit 1
 fi
 mkdir -p "$root/release"
+sdk=$(bash "$ps5/tools/setup-sdk.sh")
+python3 -I "$ps5/tools/make_bundle.py" "$out" "$stage/bundle.bin" --version "$version" | tail -n 1
+make -s -C "$ps5/payload/bundle" PS5_PAYLOAD_SDK="$sdk" BUNDLE="$stage/bundle.bin" OUT="$stage/elf"
+elf_path=$root/release/gtasa-ps5-$version.elf
+cp "$stage/elf/gtasa-ps5.elf" "$elf_path"
+(cd "$root/release" && sha256sum "$(basename "$elf_path")" > "$(basename "$elf_path").sha256")
+printf '==> %s (%s bytes)\n' "$elf_path" "$(stat -c %s "$elf_path")"
 zip_path=$root/release/$title_id-$version.zip
 rm -f "$zip_path"
 (cd "$stage" && zip -q -r -9 -X "$zip_path" "$title_id")

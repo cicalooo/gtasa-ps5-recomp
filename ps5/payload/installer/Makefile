@@ -10,13 +10,13 @@ include $(PS5_PAYLOAD_SDK)/toolchain/prospero.mk
 
 OUT ?= .
 ELF := $(OUT)/gtasa-installer.elf
-SRC := installer.c ../../src/install.c
-CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -I../../src
+SRC := installer.c ../../src/install.c ../common/launch.c
+CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -I../../src -I../common
 LDLIBS := -lSceSystemService -lSceUserService
 
 all: $(ELF)
 
-$(ELF): $(SRC) ../../src/install.h
+$(ELF): $(SRC) ../../src/install.h ../common/launch.h
 	mkdir -p $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(SRC) $(LDLIBS)
 	$(STRIP) --strip-debug $@ 2>/dev/null || true

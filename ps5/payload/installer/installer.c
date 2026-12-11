@@ -32,13 +32,12 @@
  * the install finished), then starts it. A title closed earlier is not
  * started. The log is .installer/installer.log.
  *
- * Own code. The launch calls and their parameter block are the console's
- * (libSceSystemService, libSceUserService), as payloads that start titles
- * use them.
+ * Own code; the start of the title is ../common/launch.c.
  *
  * SPDX-License-Identifier: MIT
  */
 #include "install.h"
+#include "launch.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -290,101 +289,6 @@ static int on_stop(void *ctx)
 
 /* ── Starting the title again ────────────────────────────────────────── */
 
-#if defined(__PROSPERO__)
-typedef struct {
-    uint32_t size;
-    int32_t user_id;
-    uint32_t app_opt;
-    uint64_t crash_report;
-    uint64_t check_flag;
-} launch_param;
-
-typedef struct {
-    int32_t user_id[4];
-} login_users;
-
-uint32_t sceLncUtilGetAppIdOfRunningBigApp(void);
-int sceLncUtilGetAppTitleId(uint32_t app_id, char *title_id);
-int sceLncUtilLaunchApp(const char *title_id, const char *argv[], launch_param *param);
-int sceSystemServiceLaunchApp(const char *title_id, const char *argv[], launch_param *param);
-int sceUserServiceInitialize(void *param);
-int sceUserServiceGetForegroundUser(int32_t *user_id);
-int sceUserServiceGetLoginUserIdList(login_users *list);
-
-/* 1 when the console's running app is the title. */
-static int title_running(const char *title)
-{
-    char running[32] = { 0 };
-    uint32_t app = sceLncUtilGetAppIdOfRunningBigApp();
-
-    if (app == 0 || app == 0xFFFFFFFFu || sceLncUtilGetAppTitleId(app, running) != 0)
-        return 0;
-    return strncmp(running, title, 9) == 0;
-}
-
-static int launch(const char *title)
-{
-    int32_t foreground = -1, login = -1;
-    login_users users;
-
-    sceUserServiceInitialize(NULL);
-    if (sceUserServiceGetForegroundUser(&foreground) != 0)
-        foreground = -1;
-    memset(&users, 0, sizeof users);
-    if (sceUserServiceGetLoginUserIdList(&users) == 0)
-        for (int i = 0; i < 4 && login < 0; i++)
-            if (users.user_id[i] >= 0)
-                login = users.user_id[i];
-
-    /* Which call and user a console accepts varies with what runs it: try
-     * each, and ask the console whether the title came up before the next. */
-    struct {
-        const char *name;
-        int (*call)(const char *, const char *[], launch_param *);
-        int32_t user;
-    } tries[] = {
-        { "sceLncUtilLaunchApp, foreground user", sceLncUtilLaunchApp, foreground },
-        { "sceLncUtilLaunchApp, login user", sceLncUtilLaunchApp, login },
-        { "sceSystemServiceLaunchApp, login user", sceSystemServiceLaunchApp, login },
-    };
-    for (size_t i = 0; i < sizeof tries / sizeof tries[0]; i++) {
-        launch_param p;
-        if (tries[i].user < 0)
-            continue;
-        memset(&p, 0, sizeof p);
-        p.size = sizeof p;
-        p.user_id = tries[i].user;
-        uint32_t r = (uint32_t)tries[i].call(title, NULL, &p);
-        log_line("start %s: %s %d -> 0x%08x", title, tries[i].name, tries[i].user, r);
-        for (int wait = 0; wait < 40; wait++) {
-            if (title_running(title))
-                return 0;
-            usleep(250000);
-        }
-    }
-    return -1;
-}
-#else
-static int title_running(const char *title)
-{
-    (void)title;
-    return 0;
-}
-
-static int launch(const char *title)
-{
-    char path[PATH_MAX_ + 64];
-    FILE *f;
-    job_path(path, sizeof path, "launched");     /* the host test's stand-in */
-    if ((f = fopen(path, "w")) != NULL) {
-        fprintf(f, "%s\n", title);
-        fclose(f);
-    }
-    log_line("start %s (host: written to %s)", title, path);
-    return 0;
-}
-#endif
-
 /* After the install: start the title once it has closed, when it asked. */
 static void relaunch(const char *title)
 {
@@ -402,14 +306,14 @@ static void relaunch(const char *title)
         return;
     }
     unlink(path);
-    for (int wait = 0; wait < 120 && title_running(title); wait++)
+    for (int wait = 0; wait < 120 && launch_title_running(title); wait++)
         usleep(250000);
-    if (title_running(title)) {
+    if (launch_title_running(title)) {
         log_line("the title is still open after 30 s: not started again");
         return;
     }
     sleep(1);
-    if (launch(title) != 0)
+    if (launch_title(title, g_title, log_line) != 0)
         log_line("could not start %s: start it from the home screen", title);
 }
 

@@ -137,6 +137,7 @@ function(ps5_late_fixes)
         ${ps5}/sce_sys/param.json ${ps5}/sce_sys/icon0.png ${ps5}/sce_sys/pic0.dds ${ps5}/sce_sys/pic1.dds)
     # the installer payload, built at each link (ps5/payload/installer)
     set_property(TARGET gtasa_recomp APPEND PROPERTY LINK_DEPENDS
-        ${ps5}/payload/installer/installer.c ${ps5}/src/install.c ${ps5}/src/install.h)
+        ${ps5}/payload/installer/installer.c ${ps5}/src/install.c ${ps5}/src/install.h
+        ${ps5}/payload/common/launch.c ${ps5}/payload/common/launch.h)
 endfunction()
 cmake_language(DEFER DIRECTORY ${CMAKE_SOURCE_DIR} CALL ps5_late_fixes)
