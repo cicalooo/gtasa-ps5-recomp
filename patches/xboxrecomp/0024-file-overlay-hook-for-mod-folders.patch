@@ -1,0 +1,56 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] file: a title's overlay may serve another file for a read
+
+A mod folder (this project: mods/<name>/ over the game folder, the game's
+own files untouched) needs the kernel's opens to find a replacement file.
+On POSIX hosts NtCreateFile, for an open of an existing file without write
+or delete access, and NtQueryFullAttributesFile (a file's size) now give
+the translated host path to xbox_FileOverlay, weak and absent by default,
+which may put another path in its place. Deletes, creates and writes keep
+the game's path: an overlay never has a mod's file changed.
+---
+diff --git a/src/kernel/kernel_file.c b/src/kernel/kernel_file.c
+index 2bc0cfb..7b66c81 100644
+--- a/src/kernel/kernel_file.c
++++ b/src/kernel/kernel_file.c
+@@ -1267,6 +1267,19 @@ static int posix_obj_path(PXBOX_OBJECT_ATTRIBUTES oa, char* host_path, size_t n)
+     return xbox_translate_path(xbox_path, host_path, (DWORD)n) ? 1 : 0;
+ }
+ 
++/* A title's file overlay (mod folders): given the Xbox path of a read and
++ * the host path it translated to, it may write another host path in its
++ * place and return 1. Weak: a title without one reads the game's files. */
++int xbox_FileOverlay(const char* xbox_path, char* host_path, size_t n) __attribute__((weak));
++
++static void file_overlay(PXBOX_OBJECT_ATTRIBUTES oa, char* host_path, size_t n)
++{
++    const char* xbox_path;
++    if (!xbox_FileOverlay || oa->RootDirectory || !(xbox_path = get_xbox_path(oa)))
++        return;
++    xbox_FileOverlay(xbox_path, host_path, n);
++}
++
+ NTSTATUS __stdcall xbox_NtCreateFile(
+     PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
+     PXBOX_OBJECT_ATTRIBUTES ObjectAttributes, PXBOX_IO_STATUS_BLOCK IoStatusBlock,
+@@ -1283,6 +1296,12 @@ NTSTATUS __stdcall xbox_NtCreateFile(
+         xbox_log(XBOX_LOG_ERROR, XBOX_LOG_FILE, "NtCreateFile: path translation failed");
+         return STATUS_OBJECT_PATH_NOT_FOUND;
+     }
++    /* a read of a file that is there: a mod's copy may stand in for it */
++    if (CreateDisposition == XBOX_FILE_OPEN
++            && !(DesiredAccess & (0x0002u /* FILE_WRITE_DATA */ | 0x0004u /* FILE_APPEND_DATA */
++                                  | 0x00010000u /* DELETE */ | 0x10000000u /* GENERIC_ALL */
++                                  | 0x40000000u /* GENERIC_WRITE */)))
++        file_overlay(ObjectAttributes, host_path, MAX_PATH);
+ 
+     int fd;
+ 
+@@ -1791,6 +1810,7 @@ NTSTATUS __stdcall xbox_NtQueryFullAttributesFile(
+         return STATUS_INVALID_PARAMETER;
+     if (!posix_obj_path(ObjectAttributes, host_path, MAX_PATH))
+         return STATUS_OBJECT_PATH_NOT_FOUND;
++    file_overlay(ObjectAttributes, host_path, MAX_PATH);   /* the size of what an open reads */
+     if (stat(host_path, &st) != 0)
+         return STATUS_OBJECT_NAME_NOT_FOUND;
+ 

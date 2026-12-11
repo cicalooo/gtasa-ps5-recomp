@@ -1,0 +1,97 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] kernel: honour PsCreateSystemThreadEx CreateSuspended
+
+PsCreateSystemThreadEx read every argument but CreateSuspended (arg 7) and
+started each worker at once. A title that creates a thread suspended sets up
+the state the routine reads first and then resumes it with NtResumeThread
+(XAPI's CreateThread with CREATE_SUSPENDED does exactly that). GTA San
+Andreas's audio stream thread read its "running" flag before the title had
+set it, returned, and never serviced a request, so the radio-stop wait in
+the intro cutscene loader never ended.
+
+The flag now reaches the compat CreateThread as CREATE_SUSPENDED, whose
+start gate already holds the thread until ResumeThread brings the count to
+zero; NtResumeThread is already routed (ordinal 224). PsCreateSystemThread
+(no CreateSuspended argument) keeps starting at once.
+
+---
+diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
+index 2c61727..273e423 100644
+--- a/src/kernel/kernel_bridge.c
++++ b/src/kernel/kernel_bridge.c
+@@ -784,7 +784,8 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
+ 
+ static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
+                                   uint32_t ctx2, uint32_t stack_top,
+-                                  uint32_t obj_va, uint32_t tls_size)
++                                  uint32_t obj_va, uint32_t tls_size,
++                                  int suspended)
+ {
+     struct bridge_thread_start *s = malloc(sizeof(*s));
+     HANDLE th;
+@@ -794,7 +795,8 @@ static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
+     s->obj_va = obj_va;
+     s->tls_size = tls_size;
+ 
+-    th = CreateThread(NULL, 0, bridge_thread_main, s, 0, NULL);
++    th = CreateThread(NULL, 0, bridge_thread_main, s,
++                      suspended ? CREATE_SUSPENDED : 0, NULL);
+     if (!th) free(s);
+     /* Record the game thread so a host-tick-driven title's watchdog can sample
+      * it via xbox_thread_debug_handle. Harmless for default-model titles: they
+@@ -809,13 +811,15 @@ static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
+  * of the host thread handle, which is what KeWaitForSingleObject waits on. */
+ static HANDLE bridge_spawn_guest_thread(recomp_func_t fn, uint32_t ctx1,
+                                         uint32_t ctx2, uint32_t stack_top,
+-                                        uint32_t handle_va, uint32_t tls_size)
++                                        uint32_t handle_va, uint32_t tls_size,
++                                        int suspended)
+ {
+     uint32_t obj = thobj_alloc();
+     HANDLE th, shadow = NULL;
+ 
+     thobj_ref(obj);
+-    th = bridge_spawn_thread(fn, ctx1, ctx2, stack_top, obj, tls_size);
++    th = bridge_spawn_thread(fn, ctx1, ctx2, stack_top, obj, tls_size,
++                             suspended);
+     if (!th) {
+         thobj_unref(obj);   /* the thread's own: it never ran */
+     } else {
+@@ -852,6 +856,13 @@ static void bridge_PsCreateSystemThreadEx(void)
+     uint32_t tls_size        = STACK_ARG(3);
+     uint32_t start_context1  = STACK_ARG(5);
+     uint32_t start_context2  = STACK_ARG(6);
++    /* XAPI's CreateThread always creates suspended, sets the thread up, and
++     * resumes it with NtResumeThread unless the title asked for
++     * CREATE_SUSPENDED -- in which case the title resumes it once it has set
++     * the state the routine reads first. Starting the worker at once broke
++     * that order: GTA San Andreas's audio stream thread read its "running"
++     * flag before the title set it, returned, and never serviced a request. */
++    int      create_suspended = (int)(STACK_ARG(7) & 0xFFu);
+     uint32_t start_routine   = STACK_ARG(9);
+     /* In SPAWN mode there is no privileged "first call": every thread is real,
+      * so the entry can return. In INLINE mode the first call runs the game. */
+@@ -955,10 +966,11 @@ static void bridge_PsCreateSystemThreadEx(void)
+                 } else {
+                     bridge_spawn_guest_thread(fn, start_context1, start_context2,
+                                               stack_top, xbox_handle_ptr,
+-                                              tls_size);
++                                              tls_size, create_suspended);
+                     fprintf(stderr, "  [KERNEL] PsCreateSystemThreadEx: spawned "
+-                            "worker 0x%08X (ctx=0x%08X, stack top 0x%08X)\n",
+-                            start_routine, start_context1, stack_top);
++                            "worker 0x%08X (ctx=0x%08X, stack top 0x%08X%s)\n",
++                            start_routine, start_context1, stack_top,
++                            create_suspended ? ", suspended until NtResumeThread" : "");
+                     fflush(stderr);
+                 }
+             }
+@@ -9366,7 +9378,7 @@ static void bridge_PsCreateSystemThread(void)
+                     bridge_no_thread_stack("PsCreateSystemThread", start_routine);
+                 } else {
+                     bridge_spawn_guest_thread(fn, start_context1, start_context2,
+-                                              stack_top, xbox_handle_ptr, 0);
++                                              stack_top, xbox_handle_ptr, 0, 0);
+                 }
+             }
+         } else {

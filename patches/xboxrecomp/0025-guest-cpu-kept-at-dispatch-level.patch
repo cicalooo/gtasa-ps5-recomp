@@ -1,0 +1,39 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] guest cpu: a thread at DISPATCH_LEVEL keeps the CPU
+
+The console switched no threads at DISPATCH_LEVEL, but under
+RECOMP_GUEST_LOCK a kernel call soft-released the guest CPU there, and at
+the raise itself (the call is made at PASSIVE_LEVEL and returns raised). A
+waiting guest thread could take the CPU in that window while the caller
+held the one-CPU gate (RECOMP_DISPATCH_GATE); a waiter spinning with no
+kernel call then kept it, and the gate holder waited for the CPU forever
+(a PS5 title's first cutscene). With the gate off the same window let two
+threads run guest code at once while one of them was at DISPATCH.
+
+A kernel call made at DISPATCH_LEVEL or above, and KeRaiseIrqlToDpcLevel
+(129), KeRaiseIrqlToSynchLevel (130) and KfRaiseIrql (160), now keep the
+CPU: the thread goes on holding it through the call. A raise that waits
+on the gate waits for a DPC or an interrupt routine, which never needs the
+guest CPU. Hand-overs happen at the thread's next call made below
+DISPATCH_LEVEL, as before.
+---
+diff --git a/src/kernel/kernel_guest_cpu.c b/src/kernel/kernel_guest_cpu.c
+index 299dd69..693defc 100644
+--- a/src/kernel/kernel_guest_cpu.c
++++ b/src/kernel/kernel_guest_cpu.c
+@@ -355,6 +355,15 @@ int xbox_GuestCpuRelease(int kind, uint32_t where)
+     if (!t_held)
+         return 0;
+     if (kind == XBOX_GUEST_CPU_KERNEL) {
++        /* At DISPATCH_LEVEL, and at the raises (called at PASSIVE_LEVEL,
++         * returning raised): the CPU is kept, as the console switched no
++         * threads there. Let go of, a waiter could take it while this thread
++         * held the one-CPU gate and keep it spinning, and the holder waited
++         * for it forever. A raise that waits on the gate waits for a DPC or
++         * an interrupt routine, neither of which needs the CPU. */
++        if (xbox_IrqlThisThreadBlocksDpcs() || where == 129 /* KeRaiseIrqlToDpcLevel */
++            || where == 130 /* KeRaiseIrqlToSynchLevel */ || where == 160 /* KfRaiseIrql */)
++            return 0;
+         if (where == 258 /* PsTerminateSystemThread: ExitThread, no return */)
+             guest_cpu_handoff(XBOX_GUEST_CPU_EXIT, where);
+         /* Not at DISPATCH: the thunk gets here at every ordinal, KfLowerIrql

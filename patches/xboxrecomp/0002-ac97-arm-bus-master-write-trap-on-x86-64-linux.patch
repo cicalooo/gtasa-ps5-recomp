@@ -1,0 +1,29 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] ac97: arm the bus-master write trap on x86-64 Linux
+
+ac97_posix_rd/wr and the xbox_PosixMmioFault dispatch are built for arm64
+and x86-64 Linux, but ac97_arm_write_trap only took the mprotect branch on
+arm64. x86-64 Linux fell through to AddVectoredExceptionHandler, which the
+POSIX compat layer does not provide, so the trap stayed unarmed ("could not
+arm the bus-master write trap; a channel reset will spin") and DirectSound's
+channel reset spun.
+
+---
+diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
+index 36739a1..f410856 100644
+--- a/src/kernel/xbox_memory_layout.c
++++ b/src/kernel/xbox_memory_layout.c
+@@ -747,7 +747,12 @@ static void ac97_arm_write_trap(void)
+     return;
+ #endif
+     g_ac97_page = (char *)g_mcpx_memory + AC97_NABM_OFFSET;
+-#if !defined(_WIN32) && defined(__aarch64__)
++    /* Same hosts as the POSIX fault path above (ac97_posix_rd and the
++     * xbox_PosixMmioFault dispatch): x86-64 Linux as well as arm64. Without
++     * it, x86-64 Linux fell through to the Win32 vectored handler, which the
++     * compat layer does not provide, and the trap was never armed. */
++#if !defined(_WIN32) && (defined(__aarch64__) \
++        || (defined(__x86_64__) && defined(__linux__)))
+     (void)old;
+     g_ac97_hsize = (size_t)sysconf(_SC_PAGESIZE);
+     if (g_ac97_hsize < AC97_TRAP_BYTES)

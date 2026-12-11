@@ -1,0 +1,121 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] nv2a vulkan: an X8R8G8B8 render target samples with alpha 1
+
+A texture stage in X8R8G8B8 (0x07 swizzled, 0x1E linear) reads alpha 1 on the
+NV2A whatever the texel's top byte holds: the CPU decoder in nv2a_pb_exec.c
+ORs in 0xFF000000, and xemu swizzles alpha to ONE. When such a stage sampled a
+render target, the backend bound the target's image as it was, so alpha came
+from whatever the draws had left there. GTA San Andreas renders a ped's
+realtime shadow into a 64x64 X8R8G8B8 camera, inverts it, and resamples it by
+sampling it: alpha 0 under the silhouette left only its edges after the
+resample. The stage now gets the target's opaque view (rt_opaque, as R5G6B5
+already did), and a target sampled while it is drawn to (the self copy) a
+view of the copy with alpha ONE.
+
+---
+diff --git a/NOTICE-takedawn.md b/NOTICE-takedawn.md
+index 547edac..3be72da 100644
+--- a/NOTICE-takedawn.md
++++ b/NOTICE-takedawn.md
+@@ -70,8 +70,9 @@ the fork's NOTICE says:
+     here from the paper).
+ 
+ Changed in the backend afterwards, each marked "gtasa-ps5-recomp": render
+-scale in half steps on any scale (`nv2a_backend_common.c`, patch 0009), and a
+-texture cache of 4096 entries (`nv2a_pb_vulkan.c`, patch 0010).
++scale in half steps on any scale (`nv2a_backend_common.c`, patch 0009), a
++texture cache of 4096 entries (`nv2a_pb_vulkan.c`, patch 0010), and an
++X8R8G8B8 render target sampled with alpha 1 (`nv2a_pb_vulkan.c`, patch 0012).
+ 
+ The fork's NOTICE sections that concern these files follow, as it gives them.
+ 
+diff --git a/src/d3d/nv2a_pb_vulkan.c b/src/d3d/nv2a_pb_vulkan.c
+index 47a4fd3..f2d908e 100644
+--- a/src/d3d/nv2a_pb_vulkan.c
++++ b/src/d3d/nv2a_pb_vulkan.c
+@@ -5686,6 +5686,7 @@ static VkSampler sampler(const Stage *t, unsigned scale, int add)
+  * goes to SHADER_READ_ONLY, which ends an open pass when it is not there. */
+ static struct nvk_image s_self;       /* the copy */
+ static uint32_t         s_self_w, s_self_h, s_self_offset;
++static VkImageView      s_self_opaque; /* s_self with alpha read as 1 (X8R8G8B8) */
+ 
+ static VkImageView rt_opaque(RenderTarget *rt)
+ {
+@@ -5724,13 +5725,20 @@ static RenderTarget *rt_texture(const Stage *t, RenderTarget *cur, VkImageView *
+ {
+     static int off = -1;
+     RenderTarget *self = NULL;
+-    int i, r565;
++    int i, r565, x8;
+ 
+     if (off < 0)
+         off = recomp_env(RENV_VK_NO_RTT) != NULL;
+     if (off || !t->offset || d3d8_format_dxt_block_bytes(t->color))
+         return NULL;
+     r565 = nv2a_tex_linear_twin(t->color) == 0x11;
++    /* gtasa-ps5-recomp: X8R8G8B8 has no alpha, and sampled its alpha reads 1
++     * (nv2a_pb_exec.c's decoder ORs in 0xFF000000; xemu swizzles it to ONE),
++     * whatever the target's image holds there. GTA San Andreas samples its
++     * shadow cameras (X8R8G8B8) this way after inverting them, which leaves
++     * alpha 0 under the silhouette in the image: read as stored, the
++     * resample kept only the silhouette's edges. */
++    x8 = nv2a_tex_linear_twin(t->color) == 0x1E;
+     if (!r565 && nv2a_tex_texel_bytes(nv2a_tex_linear_twin(t->color)) != 4)
+         return NULL;
+     for (i = 0; i < RT_MAX; i++) {
+@@ -5747,7 +5755,7 @@ static RenderTarget *rt_texture(const Stage *t, RenderTarget *cur, VkImageView *
+                 self = rt;
+             continue;
+         }
+-        if (r565) {
++        if (r565 || x8) {
+             VkImageView ov = rt_opaque(rt);
+             if (!ov)
+                 return NULL;
+@@ -5765,7 +5773,8 @@ static RenderTarget *rt_texture(const Stage *t, RenderTarget *cur, VkImageView *
+     if (!s_self.img || s_self_w != self->w || s_self_h != self->h
+             || s_self.w != self->hw || s_self.h != self->hh || s_self.format != self->im.format) {
+         if (s_self.img)
+-            garbage_push(&s_self, VK_NULL_HANDLE, NULL);
++            garbage_push(&s_self, s_self_opaque, NULL);
++        s_self_opaque = VK_NULL_HANDLE;
+         if (!nvk_image_new(&s_self, self->im.format, self->hw, self->hh, 1,
+                            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                            VK_IMAGE_ASPECT_COLOR_BIT)) {
+@@ -5801,6 +5810,27 @@ static RenderTarget *rt_texture(const Stage *t, RenderTarget *cur, VkImageView *
+                     " bound as a copy\n", self->offset);
+     }
+     *view = s_self.view;
++    if (x8) {
++        if (!s_self_opaque) {
++            VkImageViewCreateInfo vi;
++            memset(&vi, 0, sizeof vi);
++            vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
++            vi.image = s_self.img;
++            vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
++            vi.format = s_self.format;
++            vi.components.r = VK_COMPONENT_SWIZZLE_IDENTITY;
++            vi.components.g = VK_COMPONENT_SWIZZLE_IDENTITY;
++            vi.components.b = VK_COMPONENT_SWIZZLE_IDENTITY;
++            vi.components.a = VK_COMPONENT_SWIZZLE_ONE;
++            vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
++            vi.subresourceRange.levelCount = 1;
++            vi.subresourceRange.layerCount = 1;
++            if (vkCreateImageView(s_dev, &vi, NULL, &s_self_opaque) != VK_SUCCESS)
++                s_self_opaque = VK_NULL_HANDLE;
++        }
++        if (s_self_opaque)
++            *view = s_self_opaque;
++    }
+     *sw = self->w;
+     *sh = self->h;
+     return self;
+@@ -7081,7 +7111,7 @@ static void vk_on_draw(const struct nv2a_pb_draw *d)
+                 SPX(VKX_RTTEX);
+                 /* BO-178: a reduction reads the title-size copy; the
+                  * coordinates below are the same for it. */
+-                if (src->im.img && sview[k] != s_self.view
++                if (src->im.img && sview[k] != s_self.view && sview[k] != s_self_opaque
+                         && nv2a_rt_reduce_draw(src->w, src->h, src->hw, src->hh,
+                                                rt->w, rt->h)
+                         && nv2a_rt_reduce_on(nv2a_pb_gpu_state()->flips)) {

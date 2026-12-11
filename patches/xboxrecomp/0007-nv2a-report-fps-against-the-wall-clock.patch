@@ -1,0 +1,30 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] nv2a: report fps against the wall clock
+
+nv2a_pb_exec_report measured frames per second with clock(), which is the
+process's CPU time summed over all its threads. With the rasteriser pool
+busy that runs 10-16 times faster than real time: GTA San Andreas flipping
+6-9 times a second was reported as 0.5-0.9 fps. Use xbox_HostNowNs.
+
+---
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index dd6f049..ca7fd1e 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -5233,10 +5233,14 @@ void nv2a_pb_exec_report(void)
+     int i, j;
+ 
+     {
+-        /* Frames per second of guest time, from flips between reports. */
++        /* Frames per second, from flips between reports, against the wall
++         * clock. clock() is the process's CPU time, summed over every thread:
++         * with the rasteriser's pool busy it ran 10-16 times faster than real
++         * time, and the line read 0.5 fps for a game flipping 6 times a
++         * second. */
+         static uint32_t last_flips;
+         static unsigned long last_ms;
+-        unsigned long now = (unsigned long)(clock() * 1000.0 / CLOCKS_PER_SEC);
++        unsigned long now = (unsigned long)(xbox_HostNowNs() / 1000000ull);
+         if (last_ms && now > last_ms)
+             fprintf(stderr, "[GPU] %.2f fps (%u flips)%c",
+                     (s_gpu.flips - last_flips) * 1000.0 / (now - last_ms),

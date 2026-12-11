@@ -1,0 +1,156 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] RECOMP_TRACE=pb_split: a summary every load report
+
+The pb_split counters (nv2a_pb_split.h) were in place on the Vulkan back
+end, but this version has no writer: nothing set nv2a_split, so the trace
+could not be turned on. RECOMP_TRACE=pb_split now turns the counters on at
+the guest CPU's first 10 s report and prints each window as [SPLIT] lines
+after [LOAD]: draws and vk_on_draw's parts (1 in 4 draws timed), texture
+binds, rehashes, uploads, render-target hashes and syncs, as percentages
+of the window. Fixed-function batches transformed on the CPU for the back
+end are timed as well.
+---
+diff --git a/src/kernel/kernel_guest_cpu.c b/src/kernel/kernel_guest_cpu.c
+index c72df53..7b4d190 100644
+--- a/src/kernel/kernel_guest_cpu.c
++++ b/src/kernel/kernel_guest_cpu.c
+@@ -530,5 +530,9 @@ void xbox_GuestCpuReport(void)
+         fprintf(stderr, "  [LOAD] guest code %.1f%%, pushbuffer executor %.1f%% of %.1f s\n",
+                 free_ns >= wall ? 0.0 : 100.0 * (double)(wall - free_ns) / (double)wall,
+                 100.0 * (double)exec_ns / (double)wall, wall / 1e9);
++    {
++        extern void nv2a_split_report(void);   /* RECOMP_TRACE=pb_split */
++        nv2a_split_report();
++    }
+     fflush(stderr);
+ }
+diff --git a/src/kernel/nv2a_backend_common.c b/src/kernel/nv2a_backend_common.c
+index c160d64..d9a9877 100644
+--- a/src/kernel/nv2a_backend_common.c
++++ b/src/kernel/nv2a_backend_common.c
+@@ -386,6 +386,68 @@ static _Atomic uint64_t s_rt_hashes;
+  * here so a test that links the shared code alone still links. */
+ struct nv2a_split *nv2a_split;
+ 
++/* nv2a_split_report: the live counters, the previous window's copy, and the
++ * clocks that turn TSC ticks into time. */
++static struct nv2a_split s_split_live, s_split_prev;
++static uint64_t s_split_tsc, s_split_ns;
++
++void nv2a_split_report(void)
++{
++    static int on = -1;
++    static const char *const vk[VKS_N] = { "vs", "surface", "stages", "fs", "prim", "vpc",
++                                           "tex", "hdrz", "ubo", "gather", "tset", "enc",
++                                           "pso", "cmd" };
++    struct nv2a_split c;
++    uint64_t tsc = nv2a_split_tick(), ns = xbox_HostNowNs();
++    double per, draw_scale, dtot = 0.0;
++    char parts[512];
++    size_t at = 0;
++    int k;
++
++    if (on < 0) {
++        on = recomp_env(RENV_PB_SPLIT) != NULL;
++        if (on) {
++            s_split_live.rate = 4;
++            s_split_live.rng = 0x9E3779B9u;
++            s_split_tsc = tsc;
++            s_split_ns = ns;
++            nv2a_split = &s_split_live;
++            fprintf(stderr, "  [SPLIT] on: executor time split every report"
++                            " (1 in %u draws timed by part)\n", s_split_live.rate);
++        }
++        return;
++    }
++    if (!on || ns <= s_split_ns || tsc <= s_split_tsc)
++        return;
++    memcpy(&c, &s_split_live, sizeof c);       /* racy, field by field: a report */
++    /* percent of the window per tick */
++    per = 100.0 * ((double)(ns - s_split_ns) / (double)(tsc - s_split_tsc))
++                / (double)(ns - s_split_ns);
++#define SPD(f) ((double)(c.f - s_split_prev.f))
++    draw_scale = SPD(draws_timed) > 0 ? SPD(draws) / SPD(draws_timed) : 0.0;
++    for (k = 0; k < VKS_N; k++)
++        dtot += SPD(vk_ticks[k]);
++    for (k = 0; k < VKS_N && at < sizeof parts; k++)
++        at += (size_t)snprintf(parts + at, sizeof parts - at, " %s %.1f", vk[k],
++                               SPD(vk_ticks[k]) * draw_scale * per);
++    fprintf(stderr, "  [SPLIT] %.1f s, %% of the time: draws %.0f, %.1f%% (%s);"
++                    " texture binds %.1f\n",
++            (ns - s_split_ns) / 1e9, SPD(draws), dtot * draw_scale * per, parts,
++            SPD(vkx_ticks[VKX_TEXBIND]) * draw_scale * per);
++    fprintf(stderr, "  [SPLIT]   rehash %.0f (%.0f MB) %.1f%%, uploads %.0f (%.0f MB) %.1f%%,"
++                    " target hashes %.0f (%.0f MB) %.1f%%, target syncs %.0f %.1f%%,"
++                    " fixed-function %.0f batches %.0f vertices %.1f%%\n",
++            SPD(rehash), SPD(rehash_kb) / 1024.0, SPD(rehash_ticks) * per,
++            SPD(up), SPD(up_kb) / 1024.0, SPD(up_ticks) * per,
++            SPD(own_hash), SPD(own_kb) / 1024.0, SPD(own_ticks) * per,
++            SPD(syncs), SPD(sync_ticks) * per,
++            SPD(ffp), SPD(ffp_verts), SPD(ffp_ticks) * per);
++#undef SPD
++    s_split_prev = c;
++    s_split_tsc = tsc;
++    s_split_ns = ns;
++}
++
+ static uint64_t rt_own_hash(const uint8_t *mem, uint32_t addr, uint32_t pitch, uint32_t h)
+ {
+     /* The end of the window addr lies in; an address in neither (a test's
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index 96b21a8..25dac33 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -29,6 +29,7 @@
+ #include <stdint.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include "nv2a_pb_split.h"   /* gtasa-ps5-recomp: RECOMP_TRACE=pb_split */
+ #include <time.h>
+ #include "kernel.h"   /* XBOX_CONTIG_BASE / XBOX_CONTIG_SIZE */
+ #include "xbox_memory_layout.h"   /* xbox_Nv2aFrameCounterFlip */
+@@ -4104,10 +4105,18 @@ static void draw_primitive(void)
+             note_drawn();
+         if (!batch_uses_program() && batch_is_ffp()) {
+             if (s_gpu.idx_count >= 3) {
++                struct nv2a_split *sp = nv2a_split;
++                uint64_t f0 = sp ? nv2a_split_tick() : 0;
++
+                 s_seam_collect = 1;
+                 raster_batch_program();
+                 s_seam_collect = 0;
+                 seam_flush_ffp();
++                if (sp) {
++                    sp->ffp++;
++                    sp->ffp_verts += s_gpu.idx_count;
++                    sp->ffp_ticks += nv2a_split_tick() - f0;
++                }
+             }
+         } else {
+             NvSeamGpu g;
+diff --git a/src/kernel/nv2a_pb_split.h b/src/kernel/nv2a_pb_split.h
+index 79fde00..ee50131 100644
+--- a/src/kernel/nv2a_pb_split.h
++++ b/src/kernel/nv2a_pb_split.h
+@@ -118,6 +118,10 @@ struct nv2a_split {
+     /* always timed */
+     uint32_t rehash, rehash_kb, up, up_kb, up_new, own_hash, own_kb, cube_copies, syncs;
+     uint64_t rehash_ticks, up_ticks, own_ticks, sync_ticks;
++    /* gtasa-ps5-recomp: fixed-function batches transformed on the CPU for
++     * the Vulkan back end (nv2a_pb_exec.c), always timed. */
++    uint32_t ffp, ffp_verts;
++    uint64_t ffp_ticks;
+ };
+ 
+ extern struct nv2a_split *nv2a_split;   /* NULL: off */
+@@ -192,5 +196,10 @@ static inline void nv2a_split_mark(struct nv2a_split *s, int k)
+ 
+ /* The executor's flip (nv2a_pb_exec.c): the picture's line is written. */
+ void nv2a_split_flip(uint32_t flip);
++/* gtasa-ps5-recomp: this toolkit version has no per-flip CSV writer, so
++ * RECOMP_TRACE=pb_split (any value) turns the counters on at the first call
++ * and prints their window as [SPLIT] lines at every later one (the guest
++ * CPU's 10 s [LOAD] report calls it). */
++void nv2a_split_report(void);
+ 
+ #endif /* NV2A_PB_SPLIT_H */

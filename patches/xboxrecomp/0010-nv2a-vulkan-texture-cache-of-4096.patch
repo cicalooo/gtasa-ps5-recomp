@@ -1,0 +1,38 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] nv2a vulkan: a texture cache of 4096 entries
+
+The Vulkan backend kept 256 textures. GTA San Andreas binds more than that in
+a frame outdoors, so its least recently used entry was always the next one
+needed: every frame decoded and uploaded ~440 textures again, and the render
+thread spent 78% of its time in nv2a_tex_decode_level (about 7 fps at Grove
+Street at render scale 4.5, the GPU 5% busy). 4096 entries, and twice as many hint
+slots. A hit is still found through the hint table; only a miss walks it.
+
+---
+diff --git a/src/d3d/nv2a_pb_vulkan.c b/src/d3d/nv2a_pb_vulkan.c
+index d1b03d9..7e355e5 100644
+--- a/src/d3d/nv2a_pb_vulkan.c
++++ b/src/d3d/nv2a_pb_vulkan.c
+@@ -2476,7 +2476,12 @@ static VkPipeline pipeline(VkShaderModule vs, VkShaderModule fs, uint32_t nf4,
+ /* ---- textures: Metal's cache, key and invalidation ------------------------- */
+ 
+ #define TEX_MAX_TEXELS (2048u * 2048u)
+-#define TEX_CACHE 256
++/* gtasa-ps5-recomp: 4096, not 256. GTA San Andreas binds more than 256
++ * textures a frame outdoors: the least recently used one was always the next
++ * needed, and every frame decoded and uploaded ~440 again (7 fps at Grove
++ * Street, the render thread in nv2a_tex_decode_level). A miss walks the
++ * table; a hit is found through s_tc_hint. */
++#define TEX_CACHE 4096
+ typedef struct {
+     uint32_t         offset, color, width, height, pitch, palette, levels;
+     uint32_t         sign;          /* nv2a_tex_signed_mask the bytes carry */
+@@ -4529,7 +4534,7 @@ static int tc_match(const TexEntry *c, const Stage *t)
+         && c->levels == t->levels && c->sign == stage_signed(t);
+ }
+ 
+-#define TC_HINT 1024
++#define TC_HINT 8192                   /* gtasa-ps5-recomp: 2x TEX_CACHE */
+ static uint16_t s_tc_hint[TC_HINT];   /* entry + 1, 0: none */
+ 
+ static unsigned tc_hint_key(const Stage *t)

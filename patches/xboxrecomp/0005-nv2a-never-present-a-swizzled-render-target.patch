@@ -1,0 +1,34 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] nv2a: never present a swizzled render target
+
+note_drawn picks the frame the window shows at a flip: the largest surface
+drawn since the last one. A swizzled colour surface is a render target the
+title samples as a texture -- the CRTC scans linear memory only -- so it is
+never the frame on screen. GTA San Andreas's post-effect pass copies the
+640x480 back buffer into a 1024x512 swizzled target and draws it back; the
+larger target won, and the window was handed a swizzled surface with a
+4096-byte pitch, which it shows as black for the whole game.
+
+Swizzled surfaces (SET_SURFACE_FORMAT type 2) are now skipped, whatever
+RECOMP_SWIZZLED_RT says about how their pixels are written.
+
+---
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index fa82d87..dd6f049 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -623,6 +623,14 @@ static uint32_t surface_bpp(void);
+ 
+ static void note_drawn(void)
+ {
++    /* A swizzled colour surface is a render target the title will sample as
++     * a texture; the CRTC scans linear memory only, so it is never the frame
++     * on screen. Without this the largest-surface rule below took GTA San
++     * Andreas's 1024x512 post-effect target (CPostEffects copies the 640x480
++     * back buffer into it, then draws it back) over the back buffer, and the
++     * window was handed a swizzled 4096-byte-pitch surface: black in game. */
++    if (((s_gpu.format >> 8) & 0xF) == 2)
++        return;
+     if (!s_gpu.drawn_stale && s_gpu.drawn_offset
+         && s_gpu.clip_w * s_gpu.clip_h < s_gpu.drawn_w * s_gpu.drawn_h)
+         return;

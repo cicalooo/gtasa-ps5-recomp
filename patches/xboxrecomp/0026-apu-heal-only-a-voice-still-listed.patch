@@ -1,0 +1,183 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] apu: a self-linked voice's cut no longer loses the voices after it
+
+The walk cut an idle voice linked to itself out of its list by ending the
+list at the voice before it. Every voice that had followed it was left
+active and in no list: never played again, never idle, so the title never
+freed it. San Andreas lost its 3D list's voices this way a few at a time
+until no sound effect played (radio and speech, on other lists, went on).
+
+After the cut, each chain of voices no list reaches and not linked to
+itself (a free voice is) is put back, active or already idle -- 13 to 16
+voices at each cut in San Andreas, often the rest of the 3D list: a chain
+that ends the list after the voice the list now ends at, one that runs on
+into a listed voice in front of that voice. Only with no front end method
+waiting: a queued VOICE_ON's voice is in no list until it runs.
+
+DirectSound's idle-voice routine (San Andreas sub_002E16C0) first points
+the voice before the stopped voices past them, then links each to itself.
+A walk that read the voice before ahead of the first step and stepped on
+after the second would find the voice linked to itself with the list
+already past it; it is no longer cut then, only when the link into it (the
+voice before, or the list top) still points at it.
+---
+diff --git a/src/apu/apu_vp.c b/src/apu/apu_vp.c
+index 2f74341..45daa94 100644
+--- a/src/apu/apu_vp.c
++++ b/src/apu/apu_vp.c
+@@ -1797,6 +1797,110 @@ static void vp_trace_positions(MCPXAPUState *d)
+     }
+ }
+ 
++/* After a self-linked voice was cut out of a list at "prev": the voices that
++ * followed it are in no list, the active ones never played and none ever
++ * reported idle, so the title never frees them (San Andreas: sound effects went quiet a few at
++ * a time). DirectSound had linked the voice before them in its own order
++ * past the voice; that link went when the list and its order came apart.
++ * Each chain of active voices no list reaches is put back: one that ends
++ * the list after "prev", one that runs on into a listed voice in front of
++ * that voice.
++ * Only with no method waiting: a queued VOICE_ON's voice is active and in
++ * no list until it runs. Call with s_fe_lock held. */
++static unsigned relink_orphans(MCPXAPUState *d, int list, uint16_t prev)
++{
++    static uint8_t reach[MCPX_HW_MAX_VOICES], orphan[MCPX_HW_MAX_VOICES],
++                   pointed[MCPX_HW_MAX_VOICES];
++    uint16_t tail = prev, h, n;
++    unsigned moved = 0;
++    int l, k;
++
++    if (s_feq_n || fe_trapped(d))
++        return 0;
++    memset(reach, 0, sizeof reach);
++    memset(pointed, 0, sizeof pointed);
++    for (l = 0; l < 3; l++) {
++        h = (uint16_t)(d->regs[voice_list_regs[l].top] & 0xFFFF);
++        for (k = 0; k < MCPX_HW_MAX_VOICES && h < MCPX_HW_MAX_VOICES && !reach[h]; k++) {
++            reach[h] = 1;
++            h = (uint16_t)voice_get_mask(d, h, NV_PAVS_VOICE_TAR_PITCH_LINK,
++                                         NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
++        }
++    }
++    for (h = 0; h < MCPX_HW_MAX_VOICES; h++) {
++        n = (uint16_t)voice_get_mask(d, h, NV_PAVS_VOICE_TAR_PITCH_LINK,
++                                     NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
++        /* A free voice links to itself (DirectSound's routine leaves it so,
++         * and so are the ones never used); one that does not and that no
++         * list reaches was cut off with the rest, active or already idle
++         * (an idle one must be listed to trap, or the title never learns
++         * it ended). */
++        orphan[h] = !reach[h] && n != h && (n == 0xFFFF || n < MCPX_HW_MAX_VOICES);
++    }
++    for (h = 0; h < MCPX_HW_MAX_VOICES; h++) {
++        n = (uint16_t)voice_get_mask(d, h, NV_PAVS_VOICE_TAR_PITCH_LINK,
++                                     NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
++        if (orphan[h] && n < MCPX_HW_MAX_VOICES)
++            pointed[n] = 1;
++    }
++    for (h = 0; h < MCPX_HW_MAX_VOICES; h++) {
++        uint16_t end = h;
++        unsigned len = 1;
++        if (!orphan[h] || pointed[h])
++            continue;
++        /* The chain must end the list: one that runs on into a listed
++         * voice would join the list twice. */
++        for (k = 0; k < MCPX_HW_MAX_VOICES; k++) {
++            n = (uint16_t)voice_get_mask(d, end, NV_PAVS_VOICE_TAR_PITCH_LINK,
++                                         NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
++            if (n >= MCPX_HW_MAX_VOICES || !orphan[n])
++                break;
++            end = n;
++            len++;
++        }
++        if (n != 0xFFFF) {
++            /* It runs on into a listed voice: it goes back in front of
++             * that voice, in whichever list holds it. */
++            uint16_t at = 0xFFFF, p = 0xFFFF, c;
++            int pl = -1;
++            for (l = 0; l < 3 && pl < 0; l++) {
++                p = 0xFFFF;
++                c = (uint16_t)(d->regs[voice_list_regs[l].top] & 0xFFFF);
++                for (k = 0; k < MCPX_HW_MAX_VOICES && c < MCPX_HW_MAX_VOICES; k++) {
++                    if (c == n) {
++                        pl = l;
++                        at = p;
++                        break;
++                    }
++                    p = c;
++                    c = (uint16_t)voice_get_mask(d, c, NV_PAVS_VOICE_TAR_PITCH_LINK,
++                                                 NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
++                }
++            }
++            if (pl < 0) {
++                fprintf(stderr, "[APU] list %d: voice %04X in no list runs on into"
++                                " %04X, a free voice: left out\n", list, h, n);
++                continue;
++            }
++            if (at == 0xFFFF)
++                d->regs[voice_list_regs[pl].top] = h;
++            else
++                voice_set_mask(d, at, NV_PAVS_VOICE_TAR_PITCH_LINK,
++                               NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE, h);
++            moved += len;
++            continue;
++        }
++        if (tail == 0xFFFF)
++            d->regs[voice_list_regs[list].top] = h;
++        else
++            voice_set_mask(d, tail, NV_PAVS_VOICE_TAR_PITCH_LINK,
++                           NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE, h);
++        tail = end;
++        moved += len;
++    }
++    return moved;
++}
++
+ void mcpx_apu_vp_frame(MCPXAPUState *d,
+                         float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME])
+ {
+@@ -1843,9 +1947,26 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+             if (d->regs[next] == v) {
+                 d->regs[next] = 0xFFFF;
+                 if (idle) {
+-                    static unsigned healed;
++                    static unsigned healed, passed;
++                    unsigned moved;
++                    uint32_t in;
+                     AcquireSRWLockExclusive(&s_fe_lock);
+-                    if (voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
++                    /* The routine points the voice before past the voices it
++                     * takes out first and links them to themselves after: a
++                     * walk that read the voice before ahead of the first step
++                     * and stepped on here after the second finds this voice
++                     * linked to itself and the voice before already past it.
++                     * Ending the list there would drop every voice after it.
++                     * Only a voice the list still leads to is cut out. */
++                    in = prev == 0xFFFF ? (d->regs[top] & 0xFFFF)
++                         : voice_get_mask(d, prev, NV_PAVS_VOICE_TAR_PITCH_LINK,
++                                          NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
++                    if (in != v) {
++                        if (++passed <= 5)
++                            fprintf(stderr, "[APU] list %d: voice %04X taken out while walked"
++                                            " (the list goes past it from %04X): left as"
++                                            " it is (%u)\n", list, v, prev, passed);
++                    } else if (voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
+                                        NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE) == v) {
+                         if (prev == 0xFFFF)
+                             d->regs[top] = 0xFFFF;
+@@ -1853,10 +1974,12 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
+                             voice_set_mask(d, prev, NV_PAVS_VOICE_TAR_PITCH_LINK,
+                                            NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE,
+                                            0xFFFF);
+-                        if (++healed <= 20)
++                        moved = relink_orphans(d, list, prev);
++                        if (++healed <= 20 || moved)
+                             fprintf(stderr, "[APU] list %d: idle voice %04X links to itself"
+-                                            " but is still listed after %04X: unlinked (%u)\n",
+-                                    list, v, prev, healed);
++                                            " but is still listed after %04X: unlinked (%u);"
++                                            " %u voice(s) in no list put back\n",
++                                    list, v, prev, healed, moved);
+                     }
+                     ReleaseSRWLockExclusive(&s_fe_lock);
+                     break;

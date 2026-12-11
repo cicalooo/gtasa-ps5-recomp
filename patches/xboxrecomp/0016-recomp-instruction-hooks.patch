@@ -1,0 +1,286 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] recomp: instruction hooks
+
+A title fixed at a frame rate keeps per-frame arithmetic in the middle of
+long functions: GTA San Andreas' swimming resistance, buoyancy cut-off and
+car slow-down each scale one value by a constant tuned for 30 fps. The
+lifter could only wrap a whole function (sub_X_gen) or run code at its
+entry (sub_X_enter); neither reaches one instruction in the middle.
+
+`void at_XXXXXXXX(void)` in the manual file is now an instruction hook:
+called just before the instruction at XXXXXXXX runs, inside whichever
+generated function holds it. The translator makes the address a block
+leader (an extra one, not a switch entry, so the flag state still follows
+the edge in) and emits the call after the block's label, with the frame
+published as it is around calls. The hook sees the registers, the x87
+stack and memory as that instruction would; the lifted flags are the
+function's locals and out of its reach. The CLI reports how many hooks were
+placed and names any whose address no translated function held at an
+instruction start, since such a hook would never run.
+
+tools/recomp/test_insn_hooks.py: the scan, the placement, a hook off an
+instruction start, and two compiled fixtures: a hook that reads and changes
+a register at its instruction, and one between a cmp and its je that leaves
+both branch directions right.
+
+---
+diff --git a/tools/recomp/__main__.py b/tools/recomp/__main__.py
+index d6b85e0..9ddd66d 100644
+--- a/tools/recomp/__main__.py
++++ b/tools/recomp/__main__.py
+@@ -316,9 +316,12 @@ def main():
+ 
+     # Reset on every CLI invocation, including one with no manual file.
+     from . import translator as translator_module
+-    from .manual_scan import entry_hooks
++    from .manual_scan import entry_hooks, insn_hooks
+     translator_module.ENTRY_HOOKS = (entry_hooks(args.exclude_manual)
+                                     if args.exclude_manual else set())
++    translator_module.INSN_HOOKS = (insn_hooks(args.exclude_manual)
++                                   if args.exclude_manual else set())
++    translator_module.INSN_HOOKS_PLACED = set()
+ 
+     # Boundary repair is destructive: an interior function start disappears
+     # once it is coalesced into its owner. Load hand-written entry points before
+@@ -571,6 +574,15 @@ def main():
+               file=sys.stderr)
+         print_stats(stats)
+ 
++    # gtasa-ps5-recomp: a hook whose address no translated function held at
++    # an instruction start would never run: say so, with the address.
++    lost = sorted(translator_module.INSN_HOOKS - translator_module.INSN_HOOKS_PLACED)
++    if translator_module.INSN_HOOKS:
++        print(f"{len(translator_module.INSN_HOOKS) - len(lost)} instruction hooks placed"
++              + (": NOT PLACED (no instruction starts there): "
++                 + ", ".join(f"at_{a:08X}" for a in lost) if lost else ""),
++              file=sys.stderr)
++
+     # Write summary
+     output_dir = args.output_dir or os.path.join(
+         os.path.dirname(__file__), "output")
+diff --git a/tools/recomp/manual_scan.py b/tools/recomp/manual_scan.py
+index b74a7c7..23d7eea 100644
+--- a/tools/recomp/manual_scan.py
++++ b/tools/recomp/manual_scan.py
+@@ -62,6 +62,21 @@ _REF_RE = re.compile(r"\bsub_([0-9A-Fa-f]{8})\b")
+ _ENTER_RE = re.compile(r"^void sub_([0-9A-Fa-f]{8})_enter\(void\)\s*(?:\{|$)", re.M)
+ 
+ 
++# gtasa-ps5-recomp: an instruction hook, `void at_XXXXXXXX(void)` defined by
++# hand, is called just before the instruction at XXXXXXXX, inside whichever
++# generated function holds it (translator.INSN_HOOKS). It names no function,
++# so it is neither an override nor a reference that pins a name.
++_AT_RE = re.compile(r"^void at_([0-9A-Fa-f]{8})\(void\)\s*(?:\{|$)", re.M)
++
++
++def insn_hooks(path):
++    """Addresses of instructions the manual file defines a hook for."""
++    if not os.path.exists(path):
++        return set()
++    live = strip_disabled(open(path, encoding="utf-8", errors="replace").read())
++    return {int(m.group(1), 16) for m in _AT_RE.finditer(live)}
++
++
+ def entry_hooks(path):
+     """Addresses of functions the manual file defines an entry hook for."""
+     if not os.path.exists(path):
+diff --git a/tools/recomp/test_insn_hooks.py b/tools/recomp/test_insn_hooks.py
+new file mode 100644
+index 0000000..56ca44e
+--- /dev/null
++++ b/tools/recomp/test_insn_hooks.py
+@@ -0,0 +1,144 @@
++"""gtasa-ps5-recomp: `void at_XXXXXXXX(void)` in the manual file is an
++instruction hook, called just before the instruction at XXXXXXXX inside the
++generated function that holds it. Found by the scan, neither an override nor
++a reference; the block is split there without disturbing the flags."""
++import os
++import subprocess
++import tempfile
++from pathlib import Path
++
++import pytest
++
++from tools.recomp import c_fixture, config, translator
++from tools.recomp.manual_scan import insn_hooks, scan
++
++SRC = """
++void at_00010005(void)
++{
++}
++#if 0
++void at_00010007(void) { }
++#endif
++void sub_00010030(void) { }
++"""
++
++_ROOT = Path(__file__).resolve().parents[2]
++
++
++def _write(text):
++    d = tempfile.mkdtemp()
++    p = os.path.join(d, "recomp_manual.c")
++    with open(p, "w", encoding="utf-8") as f:
++        f.write(text)
++    return p
++
++
++def test_hook_is_found_and_disabled_ones_are_not():
++    assert insn_hooks(_write(SRC)) == {0x00010005}
++
++
++def test_hook_is_not_an_override_or_a_reference():
++    skip, wrap, referenced = scan(_write(SRC))
++    assert skip == {0x00010030}
++    assert not wrap
++    assert 0x00010005 not in referenced
++
++
++def _translate(monkeypatch, image, hooks):
++    base = 0x10000
++    config._install([config.Section('.text', base, len(image), 0, len(image), True)],
++                    entry_point=base, kernel_thunk_addr=base, origin='insn-hook-test')
++    monkeypatch.setattr(translator, 'INSN_HOOKS', set(hooks))
++    monkeypatch.setattr(translator, 'INSN_HOOKS_PLACED', set())
++    db = {base: {'end': base + len(image), 'size': len(image)}}
++    return translator.FunctionTranslator(image, db).translate_function(base, db[base])
++
++
++# mov eax, 0x12345678; mov ecx, eax; ret
++MOVES = bytes.fromhex('b878563412 89c1 c3')
++# cmp eax, 5; je +6; mov ecx, 1; ret; mov ecx, 2; ret  (hook on the je)
++BRANCH = bytes.fromhex('83f805 7406 b901000000 c3 b902000000 c3')
++
++
++def test_hook_sits_between_its_instruction_and_the_one_before(monkeypatch):
++    code = _translate(monkeypatch, MOVES, {0x10005})
++    assert code.count('at_00010005();') == 1
++    assert code.index('eax = 0x12345678') < code.index('at_00010005();') < code.index('ecx = eax')
++    assert translator.INSN_HOOKS_PLACED == {0x10005}
++
++
++def test_hook_off_an_instruction_start_is_not_placed(monkeypatch):
++    code = _translate(monkeypatch, MOVES, {0x10006})
++    assert 'at_00010006' not in code
++    assert translator.INSN_HOOKS_PLACED == set()
++
++
++def _run(tmp_path, body, hook, main):
++    cc = c_fixture.compiler()
++    if not cc or c_fixture.is_msvc(cc):
++        pytest.skip('GNU-style C compiler required')
++    source = '''#define RECOMP_GENERATED_CODE 1
++#include <stdint.h>
++#include <stddef.h>
++#include <string.h>
++#include <math.h>
++#include "recomp_types.h"
++RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi;
++RECOMP_TLS uint32_t g_seh_ebp, g_ebp;
++RECOMP_TLS int g_df;
++RECOMP_TLS uint32_t g_eflags;
++RECOMP_TLS double g_fp_stack[8]; RECOMP_TLS int g_fp_top;
++RECOMP_TLS uint16_t g_fp_control_word = 0x027F; RECOMP_TLS uint32_t g_mxcsr = 0x1F80;
++RECOMP_TLS int g_fp_cmp; RECOMP_TLS uint16_t g_fp_cc = 0x4000;
++RECOMP_TLS RecompXmm g_xmm0,g_xmm1,g_xmm2,g_xmm3,g_xmm4,g_xmm5,g_xmm6,g_xmm7;
++RECOMP_TLS RecompMmx g_mm0,g_mm1,g_mm2,g_mm3,g_mm4,g_mm5,g_mm6,g_mm7;
++volatile uint32_t g_icall_trace[16]; volatile uint32_t g_icall_trace_idx;
++volatile uint64_t g_icall_count;
++ptrdiff_t g_xbox_mem_offset;
++void recomp_icall_fail_log(uint32_t va) { (void)va; }
++static uint32_t stack_mem[64];
++''' + hook + body + main
++    c, exe = tmp_path / 'fixture.c', tmp_path / 'fixture'
++    c.write_text(source, encoding='utf-8')
++    args = c_fixture.command(cc, [c], exe, include_dirs=[_ROOT / 'templates' / 'runtime'],
++                             gnu_flags=['-w', '-O2', '-lm'])
++    built = subprocess.run(args, cwd=tmp_path, capture_output=True, text=True)
++    assert built.returncode == 0, built.stdout + built.stderr
++    ran = subprocess.run([str(exe)], capture_output=True, text=True)
++    assert ran.returncode == 0, ran.stdout + ran.stderr
++
++
++def test_hook_sees_and_changes_the_registers_there(monkeypatch, tmp_path):
++    body = _translate(monkeypatch, MOVES, {0x10005})
++    hook = '''static int hits, saw;
++void at_00010005(void) { hits++; saw = eax == 0x12345678u; eax = 7; }
++'''
++    main = '''
++int main(void) {
++    g_xbox_mem_offset = (ptrdiff_t)(uintptr_t)stack_mem - 0x100;
++    esp = 0x100 + 32 * 4; MEM32(esp) = 0x1234;
++    sub_00010000();
++    return !(hits == 1 && saw && ecx == 7 && eax == 7);
++}
++'''
++    _run(tmp_path, body, hook, main)
++
++
++def test_flags_of_the_compare_reach_the_branch_past_the_hook(monkeypatch, tmp_path):
++    body = _translate(monkeypatch, BRANCH, {0x10003})
++    assert body.count('at_00010003();') == 1
++    hook = '''static int hits;
++void at_00010003(void) { hits++; }
++'''
++    main = '''
++int main(void) {
++    g_xbox_mem_offset = (ptrdiff_t)(uintptr_t)stack_mem - 0x100;
++    esp = 0x100 + 32 * 4; MEM32(esp) = 0x1234; eax = 5;
++    sub_00010000();
++    if (ecx != 2 || hits != 1) return 1;
++    esp = 0x100 + 32 * 4; MEM32(esp) = 0x1234; eax = 4;
++    sub_00010000();
++    return !(ecx == 1 && hits == 2);
++}
++'''
++    _run(tmp_path, body, hook, main)
+diff --git a/tools/recomp/translator.py b/tools/recomp/translator.py
+index b4664f6..31bab2c 100644
+--- a/tools/recomp/translator.py
++++ b/tools/recomp/translator.py
+@@ -215,6 +215,18 @@ def write_if_changed(path, text):
+ # Hooked starts are protected before boundary repair by the CLI.
+ ENTRY_HOOKS = set()
+ 
++# gtasa-ps5-recomp: instruction hooks. `void at_XXXXXXXX(void)` in the manual
++# file is called just before the instruction at XXXXXXXX runs, inside the
++# generated function that holds it. The block is split there (an extra
++# leader, not a switch entry, so the flag state still follows the edge in),
++# and the hook sees the registers, the x87 stack and memory as that
++# instruction would; the lifted flags are the function's locals, out of its
++# reach. The CLI fills INSN_HOOKS; INSN_HOOKS_PLACED collects the ones a
++# translated function held at an instruction start, so a hook that placed
++# nowhere can be reported.
++INSN_HOOKS = set()
++INSN_HOOKS_PLACED = set()
++
+ 
+ def _is_safe_icall(line):
+     return any(name + "(" in line for name in (
+@@ -2833,9 +2845,11 @@ class FunctionTranslator:
+             if forced:
+                 switch_leaders = set(switch_leaders or ()) | {
+                     a for a in forced if start < a < end}
++            hooked = {a for a in INSN_HOOKS if start <= a < end}
++            leaders = set(switch_leaders or ()) | hooked
+             blocks = self.disasm.build_basic_blocks(
+                 instructions, start, end,
+-                extra_leaders=switch_leaders if switch_leaders else None,
++                extra_leaders=leaders if leaders else None,
+                 stop_mnemonics=("ud2", "hlt", "iret", "iretd")
+                 if coalesced else ("iret", "iretd"))
+             block_starts = {block.start for block in blocks}
+@@ -3427,6 +3441,13 @@ class FunctionTranslator:
+                 # otherwise produce `loc_X:` immediately before `}` and fail to
+                 # compile. The null statement costs nothing and is always valid.
+                 lines.append(f"loc_{bb.start:08X}: ;")
++            if bb.start in INSN_HOOKS:
++                # gtasa-ps5-recomp: the instruction hook, with the frame
++                # published as it is around calls.
++                publish = "g_ebp = ebp; " if self.lifter.publishes_ebp else ""
++                lines.append(f"    {{ extern void at_{bb.start:08X}(void); {publish}"
++                             f"at_{bb.start:08X}(); }} /* instruction hook */")
++                INSN_HOOKS_PLACED.add(bb.start)
+ 
+             # Inherit agreed state, including compatible CMP/TEST snapshots
+             # whose source operands differ between predecessor paths. The

@@ -1,0 +1,932 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] nv2a vulkan: host effects, the PS2 colour filter and radiosity
+
+A recompiled title's hand-written code can now ask for a native effect in
+its own pushbuffer, so it runs where it stands among the draws: on
+subchannel 7, which D3D never binds, argument words to methods 0x0104..,
+then NV2A_HOST_FX_MAGIC | op to method 0x0100 (kernel/nv2a_host_fx.h). The
+executor collects them and calls the backend's new on_host_fx with the
+surface state of that point in the stream (nv2a_pb_seam.c); other methods
+on the subchannel are counted as unhandled, as before. Backends without
+on_host_fx drop the request.
+
+The Vulkan backend runs two ops on the colour target the stream has set, at
+its host resolution (d3d/nv2a_vk_hostfx.inc, included by nv2a_pb_vulkan.c):
+the PS2 GTA colour filter and radiosity, SkyGfx's models as SalustLab's
+GTA_SA_XboxPS2Atmosphere (MIT) measured them against a PS2. The filter is
+two clipped MODULATE2X terms, the second sampled half a pixel off and
+blurred, with the blur's width from one host pixel to one guest pixel. The
+radiosity is made at the guest resolution (the host frame box-averaged to
+it first, so at 1x it is exactly SalustLab's numpy model): bilinear
+halvings in SkyGfx's PS2 geometry, the highlight 2T - L, and the result
+stretched back and added to the full-resolution frame. Filter passes 0
+(the darkness filter) is the per-pixel highlight. Descriptor sets come from
+a per-frame pool reset with the frame. RECOMP_DEBUG=hostfx logs them;
+RECOMP_DEBUG=hostfx_dump=<prefix> writes each effect's target before and
+after it every 300th flip, to check them against their models.
+
+A third op, DISPLAY_GAMMA, carries the exponent of the title's gamma ramp
+(GTA: CMenuManager::SetBrightness). Nothing showed D3D's ramp, so the
+brightness setting did nothing; now each flip goes through that 8-bit ramp
+on its way into the window, in place of the plain copy, unless the ramp is
+the identity.
+---
+diff --git a/src/d3d/nv2a_pb_vulkan.c b/src/d3d/nv2a_pb_vulkan.c
+index a268a84..0ab6c48 100644
+--- a/src/d3d/nv2a_pb_vulkan.c
++++ b/src/d3d/nv2a_pb_vulkan.c
+@@ -6973,6 +6973,9 @@ static void hdr_draw(const RenderTarget *rt, float hdr[4])
+     }
+ }
+ 
++/* Host effects (gtasa-ps5-recomp): the PS2 colour filter and radiosity. */
++#include "nv2a_vk_hostfx.inc"
++
+ static void vk_on_draw(const struct nv2a_pb_draw *d)
+ {
+     static uint32_t *idx;
+@@ -8193,6 +8196,8 @@ static void frame_advance(void)
+         vkResetDescriptorPool(s_dev, f->dps[k], 0);
+     if (s_hf_pool[s_fi])
+         vkResetDescriptorPool(s_dev, s_hf_pool[s_fi], 0);
++    if (s_hfx_pool[s_fi])
++        vkResetDescriptorPool(s_dev, s_hfx_pool[s_fi], 0);
+     f->dp_cur = 0;
+     tmemo_forget(&s_tmemo);
+     rings_reset();
+@@ -9629,6 +9634,23 @@ static void vk_on_flip(uint32_t surface_offset, uint32_t pitch)
+                 }
+                 slot = NULL;
+             }
++            if (slot && hfx_gamma_flip(rt, slot, hcw, hch)) {
++                /* gtasa-ps5-recomp: through the title's display ramp. */
++                if (s_vf)
++                    vt3 = now_ns();
++                s_flush_fence = !(rt && wb);
++                flush(0, FL_FLIP);
++                if (s_vf)
++                    vt4 = now_ns();
++                xbox_FramebufferWindowPublishTexture();
++                if (s_vf) {
++                    s_vf->f_back = vt2 - vt1;
++                    s_vf->f_copy = vt3 - vt2;
++                    s_vf->f_submit = vt4 - vt3;
++                    s_vf->f_pub = now_ns() - vt4;
++                }
++                slot = NULL;
++            }
+             if (slot) {
+                 VkImageCopy ic;
+                 end_encoder();
+@@ -9810,6 +9832,7 @@ static const struct nv2a_pb_backend s_vk_backend = {
+     1,                  /* writes_back: dumps read guest memory, after sync_guest */
+     vk_sync_guest,
+     vk_on_flip_ready,
++    vk_on_host_fx,      /* gtasa-ps5-recomp: the PS2 post effects */
+ };
+ 
+ const struct nv2a_pb_backend *nv2a_pb_vulkan_backend(void)
+diff --git a/src/d3d/nv2a_vk_hostfx.inc b/src/d3d/nv2a_vk_hostfx.inc
+new file mode 100644
+index 0000000..f1da5d8
+--- /dev/null
++++ b/src/d3d/nv2a_vk_hostfx.inc
+@@ -0,0 +1,664 @@
++/* ---- host effects (gtasa-ps5-recomp) -----------------------------------------
++ *
++ * Included by nv2a_pb_vulkan.c, which it is part of (it uses the file's own
++ * statics). The executor hands over a request the title's hand-written code
++ * put into its pushbuffer (kernel/nv2a_host_fx.h), at its place among the
++ * draws, and it runs here on the colour target the stream has set, at the
++ * target's host resolution.
++ *
++ * The two effects are the PS2 GTA post effects, as SkyGfx models them and as
++ * SalustLab's GTA_SA_XboxPS2Atmosphere (MIT, (c) 2026 SalustLab) measured
++ * them against a PS2 (within +-2 levels on 97-100% of pixels). Values are
++ * 0..1 here, 0..255 there.
++ *
++ * Colour filter (two passes of MODULATE2X on the PS2, each clipped):
++ *     out = clip(F * 2c1) + clip(F' * 2c2) * a2
++ *   c1, c2 the timecyc colours (/255), a2 the second's alpha (already doubled
++ *   in guest memory, /255), F' the frame bilinear-sampled pe/16 of a pixel
++ *   to the right and down. At the PS2's resolution pe 8 is half a pixel, a
++ *   2x2 box: the PS2's softness. Here the box is `blur` of the way from one
++ *   host pixel (sharp at any scale) to one guest pixel (as soft as the PS2),
++ *   with the shift half its width for pe 8; at 1x both are the PS2's.
++ *
++ * Radiosity (SalustLab's numpy model, p3_radiosity.py `model`):
++ *     H   = clip(2 * down(F) - 2 * floor(limit * 128 / 255) / 255)
++ *     out = F + renderPasses * q(clip(up(H) * intensity / 255))
++ *   down: filterPasses bilinear 2:1 halvings with SkyGfx's PS2 geometry, a
++ *   destination [0, dw/2 + 1] sampling the source from UC + 0.5 to dw + 0.5
++ *   texels (V alike); up: the last (dw + 1)-texel image stretched back over
++ *   the screen. 8-bit targets throughout, as on the PS2. It is a glow of a
++ *   quarter of the guest resolution, so it is made at the guest resolution
++ *   (the host frame box-averaged to it first: exactly the model at 1x) and
++ *   added to the full-resolution frame. filterPasses 0 (the darkness filter)
++ *   is per pixel: H = clip(2F - L) at the host resolution.
++ */
++
++#define HFX_IM_FORMAT VK_FORMAT_B8G8R8A8_UNORM   /* the PS2's 8-bit targets */
++#define HFX_LEVELS    4                          /* filter passes, at most */
++#define HFX_SETS      64                         /* descriptor sets a frame */
++
++enum { HFX_P_FILTER, HFX_P_BOX, HFX_P_HALF, HFX_P_ADD, HFX_P_GAMMA, HFX_P_N };
++
++static VkDescriptorSetLayout s_hfx_dsl;
++static VkPipelineLayout      s_hfx_pl;
++static VkSampler             s_hfx_lin;
++static VkDescriptorPool      s_hfx_pool[FRAMES_MAX];
++static VkShaderModule        s_hfx_vs, s_hfx_fs[HFX_P_N];
++static int                   s_hfx_tried, s_hfx_ok;
++static struct { VkFormat f; VkPipeline p[HFX_P_N]; } s_hfx_pso[3];
++static struct nvk_image      s_hfx_copy;                  /* the target, copied */
++static struct nvk_image      s_hfx_lv[1 + HFX_LEVELS];    /* guest size, halvings */
++static uint64_t              s_hfx_done[4], s_hfx_skipped;
++static float                 s_hfx_gamma = 1.0f;          /* the display ramp's exponent */
++static int                   s_hfx_gamma_id = 1;          /* its ramp is the identity */
++
++static const char s_hfx_head[] =
++    "#version 450\n"
++    "layout(set = 0, binding = 0) uniform sampler2D src;\n"
++    "layout(push_constant) uniform P { vec4 a, b, c, d; } pc;\n"
++    "layout(location = 0) out vec4 o;\n"
++    "vec3 q8(vec3 v) { return floor(clamp(v, 0.0, 1.0) * 255.0 + 0.5) / 255.0; }\n";
++
++/* a = 2c1, b = (2c2, a2), c = (shift x, y, tap spread x, y) in host pixels,
++ * d.xy = 1 / the host size. Pass 1 is stored (8 bits) before pass 2 adds. */
++static const char s_hfx_filter[] =
++    "void main() {\n"
++    "    vec4 f = texelFetch(src, ivec2(gl_FragCoord.xy), 0);\n"
++    "    vec3 p1 = q8(f.rgb * pc.a.rgb);\n"
++    "    vec2 c = gl_FragCoord.xy + pc.c.xy;\n"
++    "    vec3 g = 0.25 * (texture(src, (c + vec2(-pc.c.z, -pc.c.w)) * pc.d.xy).rgb\n"
++    "                   + texture(src, (c + vec2( pc.c.z, -pc.c.w)) * pc.d.xy).rgb\n"
++    "                   + texture(src, (c + vec2(-pc.c.z,  pc.c.w)) * pc.d.xy).rgb\n"
++    "                   + texture(src, (c + vec2( pc.c.z,  pc.c.w)) * pc.d.xy).rgb);\n"
++    "    vec3 p2 = clamp(g * pc.b.rgb, 0.0, 1.0);\n"
++    "    o = vec4(min(p1 + p2 * pc.b.w, vec3(1.0)), f.a);\n"
++    "}\n";
++
++/* The host frame averaged down to the guest size: a.xy host pixels a guest
++ * pixel. */
++static const char s_hfx_box[] =
++    "void main() {\n"
++    "    vec2 g = floor(gl_FragCoord.xy);\n"
++    "    ivec2 lo = ivec2(floor(g * pc.a.xy + 0.5));\n"
++    "    ivec2 hi = max(ivec2(floor((g + 1.0) * pc.a.xy + 0.5)), lo + 1);\n"
++    "    hi = min(hi, lo + 8);\n"
++    "    vec4 s = vec4(0.0);\n"
++    "    for (int y = lo.y; y < hi.y; y++)\n"
++    "        for (int x = lo.x; x < hi.x; x++)\n"
++    "            s += texelFetch(src, ivec2(x, y), 0);\n"
++    "    o = s / float((hi.x - lo.x) * (hi.y - lo.y));\n"
++    "}\n";
++
++/* One halving. Destination pixel x (centre at an integer, as D3D's) samples
++ * texel-centre coordinate a.x + x * a.y (V: a.z, a.w); b.xy = 1 / the source
++ * size; b.z: this is the last, so the highlight 2T - b.w follows. */
++static const char s_hfx_half[] =
++    "void main() {\n"
++    "    vec2 x = gl_FragCoord.xy - 0.5;\n"
++    "    vec2 t = vec2(pc.a.x + x.x * pc.a.y, pc.a.z + x.y * pc.a.w);\n"
++    "    vec4 c = texture(src, (t + 0.5) * pc.b.xy);\n"
++    "    if (pc.b.z > 0.5)\n"
++    "        c.rgb = clamp(2.0 * q8(c.rgb) - pc.b.w, 0.0, 1.0);\n"
++    "    o = c;\n"
++    "}\n";
++
++/* Added (ONE, ONE) to the target. b.z 0: the highlight image, a.xy guest
++ * pixels a host pixel, a.zw its size over the guest's, b.xy 1 / its size;
++ * b.z 1: the frame's own highlight, 2F - b.w, 1:1. c = (intensity / 255,
++ * render passes). */
++static const char s_hfx_add[] =
++    "void main() {\n"
++    "    vec3 h;\n"
++    "    if (pc.b.z < 0.5) {\n"
++    "        vec2 g = gl_FragCoord.xy * pc.a.xy - 0.5;\n"
++    "        h = texture(src, (g * pc.a.zw + 0.5) * pc.b.xy).rgb;\n"
++    "    } else {\n"
++    "        h = clamp(2.0 * texelFetch(src, ivec2(gl_FragCoord.xy), 0).rgb - pc.b.w, 0.0, 1.0);\n"
++    "    }\n"
++    "    o = vec4(q8(h * pc.c.x) * pc.c.y, 0.0);\n"
++    "}\n";
++
++/* The display ramp, as the title's (a.x the exponent), on 8-bit values. */
++static const char s_hfx_gamma_fs[] =
++    "void main() {\n"
++    "    vec4 c = texelFetch(src, ivec2(gl_FragCoord.xy), 0);\n"
++    "    vec3 i = floor(clamp(c.rgb, 0.0, 1.0) * 255.0 + 0.5);\n"
++    "    o = vec4(floor(pow((i + 1.0) / 256.0, vec3(pc.a.x)) * 255.0) / 255.0, c.a);\n"
++    "}\n";
++
++static VkShaderModule hfx_module(enum nvk_stage stage, const char *body)
++{
++    char src[4096];
++    snprintf(src, sizeof src, "%s%s", stage == NVK_STAGE_VERTEX ? "" : s_hfx_head, body);
++    return hf_module(stage, src);
++}
++
++static int hfx_init(void)
++{
++    VkDescriptorSetLayoutBinding lb;
++    VkDescriptorSetLayoutCreateInfo li;
++    VkPushConstantRange pcr;
++    VkPipelineLayoutCreateInfo pli;
++    VkSamplerCreateInfo si;
++    const char *fs[HFX_P_N];
++    int k;
++
++    if (s_hfx_tried)
++        return s_hfx_ok;
++    s_hfx_tried = 1;
++    memset(&lb, 0, sizeof lb);
++    lb.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
++    lb.descriptorCount = 1;
++    lb.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
++    memset(&li, 0, sizeof li);
++    li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
++    li.bindingCount = 1;
++    li.pBindings = &lb;
++    memset(&pcr, 0, sizeof pcr);
++    pcr.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
++    pcr.size = 64;
++    memset(&pli, 0, sizeof pli);
++    pli.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
++    pli.setLayoutCount = 1;
++    pli.pSetLayouts = &s_hfx_dsl;
++    pli.pushConstantRangeCount = 1;
++    pli.pPushConstantRanges = &pcr;
++    memset(&si, 0, sizeof si);
++    si.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
++    si.magFilter = si.minFilter = VK_FILTER_LINEAR;
++    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
++    if (vkCreateDescriptorSetLayout(s_dev, &li, NULL, &s_hfx_dsl) != VK_SUCCESS
++            || vkCreatePipelineLayout(s_dev, &pli, NULL, &s_hfx_pl) != VK_SUCCESS
++            || vkCreateSampler(s_dev, &si, NULL, &s_hfx_lin) != VK_SUCCESS)
++        goto fail;
++    for (k = 0; k < FRAMES_MAX; k++) {
++        VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, HFX_SETS };
++        VkDescriptorPoolCreateInfo pi;
++        memset(&pi, 0, sizeof pi);
++        pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
++        pi.maxSets = HFX_SETS;
++        pi.poolSizeCount = 1;
++        pi.pPoolSizes = &ps;
++        if (vkCreateDescriptorPool(s_dev, &pi, NULL, &s_hfx_pool[k]) != VK_SUCCESS)
++            goto fail;
++    }
++    s_hfx_vs = hfx_module(NVK_STAGE_VERTEX, s_hf_vs_glsl);
++    fs[HFX_P_FILTER] = s_hfx_filter;
++    fs[HFX_P_BOX] = s_hfx_box;
++    fs[HFX_P_HALF] = s_hfx_half;
++    fs[HFX_P_ADD] = s_hfx_add;
++    fs[HFX_P_GAMMA] = s_hfx_gamma_fs;
++    for (k = 0; k < HFX_P_N; k++)
++        if (!(s_hfx_fs[k] = hfx_module(NVK_STAGE_FRAGMENT, fs[k])))
++            goto fail;
++    if (!s_hfx_vs)
++        goto fail;
++    s_hfx_ok = 1;
++    return 1;
++fail:
++    XR_ERROR(LOGP "host effects unavailable: the title's post effects are not drawn\n");
++    return 0;
++}
++
++/* The pipeline for pass `kind` into a target of format `f`, made at first use. */
++static VkPipeline hfx_pso(int kind, VkFormat f)
++{
++    VkPipelineShaderStageCreateInfo ss[2];
++    VkPipelineVertexInputStateCreateInfo vi;
++    VkPipelineInputAssemblyStateCreateInfo ia;
++    VkPipelineViewportStateCreateInfo vp;
++    VkPipelineRasterizationStateCreateInfo rs;
++    VkPipelineMultisampleStateCreateInfo ms;
++    VkPipelineColorBlendAttachmentState cba;
++    VkPipelineColorBlendStateCreateInfo cb;
++    VkPipelineDynamicStateCreateInfo dy;
++    VkPipelineRenderingCreateInfo pr;
++    VkGraphicsPipelineCreateInfo gp;
++    static const VkDynamicState dyn[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
++    int i;
++
++    for (i = 0; i < 3 && s_hfx_pso[i].f; i++)
++        if (s_hfx_pso[i].f == f)
++            break;
++    if (i == 3)
++        return VK_NULL_HANDLE;
++    s_hfx_pso[i].f = f;
++    if (s_hfx_pso[i].p[kind])
++        return s_hfx_pso[i].p[kind];
++    memset(ss, 0, sizeof ss);
++    ss[0].sType = ss[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
++    ss[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
++    ss[0].module = s_hfx_vs;
++    ss[0].pName = ss[1].pName = "main";
++    ss[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
++    ss[1].module = s_hfx_fs[kind];
++    memset(&vi, 0, sizeof vi);
++    vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
++    memset(&ia, 0, sizeof ia);
++    ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
++    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
++    memset(&vp, 0, sizeof vp);
++    vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
++    vp.viewportCount = vp.scissorCount = 1;
++    memset(&rs, 0, sizeof rs);
++    rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
++    rs.polygonMode = VK_POLYGON_MODE_FILL;
++    rs.cullMode = VK_CULL_MODE_NONE;
++    rs.lineWidth = 1.0f;
++    memset(&ms, 0, sizeof ms);
++    ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
++    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
++    memset(&cba, 0, sizeof cba);
++    cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
++                       | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
++    if (kind == HFX_P_ADD) {
++        cba.blendEnable = VK_TRUE;
++        cba.srcColorBlendFactor = cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
++        cba.colorBlendOp = cba.alphaBlendOp = VK_BLEND_OP_ADD;
++        cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
++        cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
++    }
++    memset(&cb, 0, sizeof cb);
++    cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
++    cb.attachmentCount = 1;
++    cb.pAttachments = &cba;
++    memset(&dy, 0, sizeof dy);
++    dy.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
++    dy.dynamicStateCount = 2;
++    dy.pDynamicStates = dyn;
++    memset(&pr, 0, sizeof pr);
++    pr.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
++    pr.colorAttachmentCount = 1;
++    pr.pColorAttachmentFormats = &f;
++    memset(&gp, 0, sizeof gp);
++    gp.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
++    gp.pNext = &pr;
++    gp.stageCount = 2;
++    gp.pStages = ss;
++    gp.pVertexInputState = &vi;
++    gp.pInputAssemblyState = &ia;
++    gp.pViewportState = &vp;
++    gp.pRasterizationState = &rs;
++    gp.pMultisampleState = &ms;
++    gp.pColorBlendState = &cb;
++    gp.pDynamicState = &dy;
++    gp.layout = s_hfx_pl;
++    if (vkCreateGraphicsPipelines(s_dev, s_pcache, 1, &gp, NULL, &s_hfx_pso[i].p[kind])
++            != VK_SUCCESS)
++        s_hfx_pso[i].p[kind] = VK_NULL_HANDLE;
++    return s_hfx_pso[i].p[kind];
++}
++
++/* im as w x h of `fmt`, made (again) when it is not. */
++static int hfx_image(struct nvk_image *im, VkFormat fmt, uint32_t w, uint32_t h,
++                     VkImageUsageFlags usage)
++{
++    if (im->img && im->format == fmt && im->w == w && im->h == h)
++        return 1;
++    if (im->img)
++        garbage_push(im, VK_NULL_HANDLE, NULL);
++    memset(im, 0, sizeof *im);
++    if (!nvk_image_new(im, fmt, w, h, 1, usage, VK_IMAGE_ASPECT_COLOR_BIT)) {
++        memset(im, 0, sizeof *im);
++        return 0;
++    }
++    return 1;
++}
++
++/* rt's pixels into s_hfx_copy, left for sampling. */
++static int hfx_copy(RenderTarget *rt)
++{
++    VkImageCopy ic;
++
++    if (!hfx_image(&s_hfx_copy, rt->im.format, rt->hw, rt->hh,
++                   VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT))
++        return 0;
++    nvk_image_to(s_cmd, &rt->im, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++    nvk_image_to(s_cmd, &s_hfx_copy, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++    memset(&ic, 0, sizeof ic);
++    ic.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
++    ic.srcSubresource.layerCount = 1;
++    ic.dstSubresource = ic.srcSubresource;
++    ic.extent.width = rt->hw;
++    ic.extent.height = rt->hh;
++    ic.extent.depth = 1;
++    vkCmdCopyImage(s_cmd, rt->im.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s_hfx_copy.img,
++                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &ic);
++    nvk_image_to(s_cmd, &s_hfx_copy, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++    return 1;
++}
++
++/* One full-screen pass `kind` into `dst` (w x h), sampling `src` (which is
++ * in SHADER_READ_ONLY), with push constants pc[16]. 0: not drawn. */
++static VkDescriptorSet hfx_set(VkImageView src)
++{
++    VkDescriptorSetAllocateInfo ai;
++    VkDescriptorImageInfo ii;
++    VkWriteDescriptorSet wr;
++    VkDescriptorSet set = VK_NULL_HANDLE;
++
++    memset(&ai, 0, sizeof ai);
++    ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
++    ai.descriptorPool = s_hfx_pool[s_fi];
++    ai.descriptorSetCount = 1;
++    ai.pSetLayouts = &s_hfx_dsl;
++    if (vkAllocateDescriptorSets(s_dev, &ai, &set) != VK_SUCCESS)
++        return VK_NULL_HANDLE;
++    memset(&ii, 0, sizeof ii);
++    ii.sampler = s_hfx_lin;
++    ii.imageView = src;
++    ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++    memset(&wr, 0, sizeof wr);
++    wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
++    wr.dstSet = set;
++    wr.descriptorCount = 1;
++    wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
++    wr.pImageInfo = &ii;
++    vkUpdateDescriptorSets(s_dev, 1, &wr, 0, NULL);
++    return set;
++}
++
++/* The full-screen triangle through `pso`, sampling `set`, into `view` (in
++ * `layout`), with push constants pc[16]. */
++static void hfx_draw(VkPipeline pso, VkDescriptorSet set, VkImageView view, VkImageLayout layout,
++                     VkAttachmentLoadOp load, uint32_t w, uint32_t h, const float pc[16])
++{
++    VkRenderingAttachmentInfo att;
++    VkRenderingInfo ri;
++    VkViewport vp;
++    VkRect2D sc;
++
++    memset(&att, 0, sizeof att);
++    att.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
++    att.imageView = view;
++    att.imageLayout = layout;
++    att.loadOp = load;
++    att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
++    memset(&ri, 0, sizeof ri);
++    ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
++    ri.renderArea.extent.width = w;
++    ri.renderArea.extent.height = h;
++    ri.layerCount = 1;
++    ri.colorAttachmentCount = 1;
++    ri.pColorAttachments = &att;
++    vkCmdBeginRendering(s_cmd, &ri);
++    memset(&vp, 0, sizeof vp);
++    vp.width = (float)w;
++    vp.height = (float)h;
++    vp.maxDepth = 1.0f;
++    memset(&sc, 0, sizeof sc);
++    sc.extent.width = w;
++    sc.extent.height = h;
++    vkCmdSetViewport(s_cmd, 0, 1, &vp);
++    vkCmdSetScissor(s_cmd, 0, 1, &sc);
++    vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pso);
++    vkCmdBindDescriptorSets(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_hfx_pl, 0, 1, &set, 0, NULL);
++    vkCmdPushConstants(s_cmd, s_hfx_pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 64, pc);
++    vkCmdDraw(s_cmd, 3, 1, 0, 0);
++    vkCmdEndRendering(s_cmd);
++}
++
++static int hfx_pass(int kind, struct nvk_image *dst, uint32_t w, uint32_t h,
++                    VkImageView src, const float pc[16])
++{
++    VkPipeline pso = hfx_pso(kind, dst->format);
++    VkDescriptorSet set;
++
++    if (!pso || !(set = hfx_set(src)))
++        return 0;
++    nvk_image_to(s_cmd, dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
++    hfx_draw(pso, set, dst->view, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
++             kind == HFX_P_ADD ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
++             w, h, pc);
++    return 1;
++}
++
++/* The flip, when the display ramp is not the identity: rt (hcw x hch from
++ * its corner) through the ramp into the window's slot, in place of the copy
++ * (as hdr_flip_pass: the slot is left in GENERAL, as the copy leaves it).
++ * 0: not done, copy as before. */
++static int hfx_gamma_flip(RenderTarget *rt, struct nvk_image *slot, uint32_t hcw, uint32_t hch)
++{
++    VkPipeline pso;
++    VkDescriptorSet set;
++    float pc[16];
++
++    if (s_hfx_gamma_id || !slot->view || !hfx_init()
++            || !(pso = hfx_pso(HFX_P_GAMMA, slot->format)) || !(set = hfx_set(rt->im.view)))
++        return 0;
++    memset(pc, 0, sizeof pc);
++    pc[0] = s_hfx_gamma;
++    end_encoder();
++    ensure_cmd();
++    nvk_image_to(s_cmd, &rt->im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++    nvk_image_barrier(s_cmd, slot->img, VK_IMAGE_ASPECT_COLOR_BIT,
++                      slot->layout == VK_IMAGE_LAYOUT_UNDEFINED
++                      ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL,
++                      VK_IMAGE_LAYOUT_GENERAL);
++    slot->layout = VK_IMAGE_LAYOUT_GENERAL;
++    hfx_draw(pso, set, slot->view, VK_IMAGE_LAYOUT_GENERAL, VK_ATTACHMENT_LOAD_OP_DONT_CARE,
++             hcw, hch, pc);
++    nvk_image_barrier(s_cmd, slot->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
++                      VK_IMAGE_LAYOUT_GENERAL);
++    s_dyn_valid = 0;
++    tmemo_forget(&s_tmemo);
++    return 1;
++}
++
++/* A new display ramp exponent; is its 8-bit ramp the identity? */
++static void hfx_gamma_set(float e)
++{
++    int i, id = 1;
++    if (!(e > 0.05f && e < 20.0f))
++        return;
++    for (i = 0; i < 256 && id; i++)
++        id = (int)(powf((float)(i + 1) / 256.0f, e) * 255.0f) == i;
++    s_hfx_gamma = e;
++    s_hfx_gamma_id = id;
++}
++
++static void hfx_rgb(float *o, uint32_t rgba, float k)
++{
++    o[0] = (float)(rgba & 0xFFu) * k;
++    o[1] = (float)((rgba >> 8) & 0xFFu) * k;
++    o[2] = (float)((rgba >> 16) & 0xFFu) * k;
++}
++
++static int hfx_colour_filter(RenderTarget *rt, const uint32_t *a)
++{
++    float pc[16], sx = (float)rt->hw / (float)rt->w, sy = (float)rt->hh / (float)rt->h;
++    float blur = (float)(a[4] > 256u ? 256u : a[4]) / 256.0f;
++    float bx = 1.0f + (sx - 1.0f) * blur, by = 1.0f + (sy - 1.0f) * blur;
++
++    if (!hfx_copy(rt))
++        return 0;
++    memset(pc, 0, sizeof pc);
++    hfx_rgb(pc, a[0], 2.0f / 255.0f);
++    hfx_rgb(pc + 4, a[1], 2.0f / 255.0f);
++    pc[7] = (float)(a[1] >> 24) / 255.0f;
++    pc[8] = bx * (float)(int32_t)a[2] / 16.0f;
++    pc[9] = by * (float)(int32_t)a[3] / 16.0f;
++    pc[10] = bx / 4.0f;
++    pc[11] = by / 4.0f;
++    pc[12] = 1.0f / (float)rt->hw;
++    pc[13] = 1.0f / (float)rt->hh;
++    return hfx_pass(HFX_P_FILTER, &rt->im, rt->hw, rt->hh, s_hfx_copy.view, pc);
++}
++
++static int hfx_radiosity(RenderTarget *rt, const uint32_t *a)
++{
++    uint32_t limit = a[0] > 255u ? 255u : a[0], passes = a[1], render = a[3];
++    float pc[16], lq2 = 2.0f * (float)(limit * 128u / 255u) / 255.0f;
++    float uc = (float)(int32_t)a[4], vc = (float)(int32_t)a[5];
++    uint32_t dw = rt->w, dh = rt->h, i;
++    struct nvk_image *src;
++    const VkImageUsageFlags lu = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
++
++    if (render > 8u)
++        render = 8u;
++    memset(pc, 0, sizeof pc);
++    pc[8] = (float)(a[2] > 255u ? 255u : a[2]) / 255.0f;
++    pc[9] = (float)render;
++    pc[7] = lq2;
++    if (!passes) {                      /* the darkness filter: per pixel */
++        if (!hfx_copy(rt))
++            return 0;
++        pc[6] = 1.0f;
++        return hfx_pass(HFX_P_ADD, &rt->im, rt->hw, rt->hh, s_hfx_copy.view, pc);
++    }
++    if (passes > HFX_LEVELS)
++        passes = HFX_LEVELS;
++    /* The guest-size frame. */
++    if (!hfx_image(&s_hfx_lv[0], HFX_IM_FORMAT, dw, dh, lu))
++        return 0;
++    nvk_image_to(s_cmd, &rt->im, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++    {
++        float bp[16];
++        memset(bp, 0, sizeof bp);
++        bp[0] = (float)rt->hw / (float)dw;
++        bp[1] = (float)rt->hh / (float)dh;
++        if (!hfx_pass(HFX_P_BOX, &s_hfx_lv[0], dw, dh, rt->im.view, bp))
++            return 0;
++    }
++    src = &s_hfx_lv[0];
++    for (i = 1; i <= passes; i++) {
++        uint32_t nw = dw / 2u, nh = dh / 2u;
++        float hp[16];
++        if (!nw || !nh || !hfx_image(&s_hfx_lv[i], HFX_IM_FORMAT, nw + 1u, nh + 1u, lu))
++            return 0;
++        nvk_image_to(s_cmd, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++        memset(hp, 0, sizeof hp);
++        hp[0] = uc;
++        hp[1] = ((float)dw - uc) / (float)(nw + 1u);
++        hp[2] = vc;
++        hp[3] = ((float)dh - vc) / (float)(nh + 1u);
++        hp[4] = 1.0f / (float)src->w;
++        hp[5] = 1.0f / (float)src->h;
++        hp[6] = i == passes ? 1.0f : 0.0f;
++        hp[7] = lq2;
++        if (!hfx_pass(HFX_P_HALF, &s_hfx_lv[i], nw + 1u, nh + 1u, src->view, hp))
++            return 0;
++        src = &s_hfx_lv[i];
++        dw = nw;
++        dh = nh;
++    }
++    nvk_image_to(s_cmd, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++    pc[0] = (float)rt->w / (float)rt->hw;
++    pc[1] = (float)rt->h / (float)rt->hh;
++    pc[2] = (float)dw / (float)rt->w;
++    pc[3] = (float)dh / (float)rt->h;
++    pc[4] = 1.0f / (float)src->w;
++    pc[5] = 1.0f / (float)src->h;
++    return hfx_pass(HFX_P_ADD, &rt->im, rt->hw, rt->hh, src->view, pc);
++}
++
++/* RECOMP_DEBUG=hostfx: a line for the first requests, and a count each
++ * 600 thereafter. */
++static int hfx_log(void)
++{
++    static int on = -1;
++    if (on < 0)
++        on = recomp_env(RENV_HOSTFX_LOG) != NULL;
++    return on;
++}
++
++static const uint8_t *readback_raw(struct nvk_image *im, uint32_t w, uint32_t h, uint32_t bpp);
++
++/* RECOMP_DEBUG=hostfx_dump=<prefix> (see recomp_env.h). Stalls: a debug aid. */
++static void hfx_dump(RenderTarget *rt, uint32_t op, const uint32_t *args, uint32_t n,
++                     const char *when)
++{
++    static const char *prefix;
++    static int checked;
++    const uint8_t *px;
++    uint32_t hdr[20];
++    char path[512];
++    FILE *f;
++
++    if (!checked) {
++        checked = 1;
++        prefix = recomp_env(RENV_HOSTFX_DUMP);
++    }
++    if (!prefix || !*prefix || s_presents % 300u || rt->im.format != RT_FORMAT)
++        return;
++    if (!(px = readback_raw(&rt->im, rt->hw, rt->hh, 4)))
++        return;
++    snprintf(path, sizeof path, "%s%06llu_%u_%s.hfx", prefix,
++             (unsigned long long)s_presents, op, when);
++    if (!(f = fopen(path, "wb")))
++        return;
++    memset(hdr, 0, sizeof hdr);
++    memcpy(hdr, "HFX1", 4);
++    hdr[1] = rt->hw;
++    hdr[2] = rt->hh;
++    hdr[3] = op;
++    memcpy(hdr + 4, args, (n > 16u ? 16u : n) * 4u);
++    fwrite(hdr, 4, 20, f);
++    fwrite(px, 4, (size_t)rt->hw * rt->hh, f);
++    fclose(f);
++}
++
++static void vk_on_host_fx(uint32_t op, const uint32_t *args, uint32_t n)
++{
++    RenderTarget *rt;
++    int ok = 0;
++
++    if (s_failed || !hfx_init())
++        return;
++    if (op == NV2A_HOST_FX_DISPLAY_GAMMA) {     /* state for the flips, no target */
++        float e;
++        if (n >= 1) {
++            memcpy(&e, &args[0], 4);
++            hfx_gamma_set(e);
++            s_hfx_done[3]++;
++            if (hfx_log())
++                fprintf(stderr, LOGP "host fx: display gamma exponent %.4f (%s)\n", e,
++                        s_hfx_gamma_id ? "the identity: not applied" : "applied at each flip");
++        }
++        return;
++    }
++    rt = surface();
++    if (!rt || !rt->im.img || !rt->w || !rt->h) {
++        s_hfx_skipped++;
++        return;
++    }
++    end_encoder();
++    ensure_cmd();
++    if (!s_cmd)
++        return;
++    hfx_dump(rt, op, args, n, "pre");
++    end_encoder();
++    ensure_cmd();
++    if (!s_cmd)
++        return;
++    switch (op) {
++    case NV2A_HOST_FX_PS2_COLOUR_FILTER:
++        ok = n >= 5 && hfx_colour_filter(rt, args);
++        break;
++    case NV2A_HOST_FX_PS2_RADIOSITY:
++        ok = n >= 6 && hfx_radiosity(rt, args);
++        break;
++    default:
++        break;
++    }
++    if (ok) {
++        rt->dirty = 1;
++        rt->gen = ++s_rt_seq;
++        nv2a_rt_own_drawn(&rt->own, (uint32_t)s_presents);
++        s_hfx_done[op < 4u ? op : 0]++;
++        hfx_dump(rt, op, args, n, "post");
++    } else {
++        s_hfx_skipped++;
++    }
++    s_dyn_valid = 0;
++    tmemo_forget(&s_tmemo);
++    if (hfx_log()) {
++        uint64_t t = s_hfx_done[1] + s_hfx_done[2] + s_hfx_skipped;
++        if (t <= 6 || t % 600 == 0)
++            fprintf(stderr, LOGP "host fx %u on 0x%08X %ux%u (host %ux%u): %s;"
++                    " filters %llu, radiosity %llu, skipped %llu\n", op, rt->offset,
++                    rt->w, rt->h, rt->hw, rt->hh, ok ? "drawn" : "not drawn",
++                    (unsigned long long)s_hfx_done[1], (unsigned long long)s_hfx_done[2],
++                    (unsigned long long)s_hfx_skipped);
++    }
++}
+diff --git a/src/kernel/nv2a_host_fx.h b/src/kernel/nv2a_host_fx.h
+new file mode 100644
+index 0000000..14e8216
+--- /dev/null
++++ b/src/kernel/nv2a_host_fx.h
+@@ -0,0 +1,37 @@
++/*
++ * Host effects (gtasa-ps5-recomp): a request for a native effect that a
++ * recompiled title's hand-written code puts into its own pushbuffer, so it
++ * runs in order with the draws around it. The executor collects it
++ * (nv2a_pb_exec.c) and hands it to the backend's on_host_fx
++ * (nv2a_pb_state.h); the Vulkan backend runs it (d3d/nv2a_vk_hostfx.inc).
++ *
++ * Encoding: on subchannel 7, which D3D never binds, the argument words go to
++ * methods 0x0104.. (increasing), then the op word, NV2A_HOST_FX_MAGIC | op,
++ * to method 0x0100, which runs it.
++ */
++#ifndef XBOXRECOMP_NV2A_HOST_FX_H
++#define XBOXRECOMP_NV2A_HOST_FX_H
++
++#define NV2A_HOST_FX_SUBCH      7u
++#define NV2A_HOST_FX_METHOD_OP  0x0100u
++#define NV2A_HOST_FX_METHOD_ARG 0x0104u
++#define NV2A_HOST_FX_MAX_ARGS   16u
++#define NV2A_HOST_FX_MAGIC      0x48465800u      /* 'HFX' */
++
++/* The ops, with their arguments in order. Both are SkyGfx's models of the
++ * PS2 GTA post effects, as SalustLab's GTA_SA_XboxPS2Atmosphere measured them
++ * (MIT); the maths is in nv2a_vk_hostfx.inc.
++ *
++ *   PS2_COLOUR_FILTER: rgb1, rgb2 (RwRGBA words, red in the low byte); the
++ *     shifted pass's offset in 1/16 guest pixel, x then y; the blur's width
++ *     in 1/256ths of the way from one host pixel (0) to one guest pixel (256).
++ *   PS2_RADIOSITY: limit, filter passes, intensity, render passes; the U and
++ *     V corrections in guest texels.
++ *   DISPLAY_GAMMA: the exponent e (float bits) of the title's gamma ramp,
++ *     ramp[i] = trunc(((i + 1) / 256) ^ e * 255), applied to every frame
++ *     from here on as it goes to the window (D3D's own ramp is not shown). */
++#define NV2A_HOST_FX_PS2_COLOUR_FILTER 1u
++#define NV2A_HOST_FX_PS2_RADIOSITY     2u
++#define NV2A_HOST_FX_DISPLAY_GAMMA     3u
++
++#endif
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index 2549290..5b4ceef 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -4682,6 +4682,35 @@ int nv2a_pb_exec_run(uint32_t method, const uint32_t *p, uint32_t n)
+     return 1;
+ }
+ 
++/* Host effects (nv2a_pb_state.h, gtasa-ps5-recomp): the arguments collect
++ * until the op word, which hands them to the backend with the surface state
++ * of this point in the stream. Anything else on the subchannel is counted
++ * as unhandled, as before. */
++static void host_fx_method(uint32_t method, uint32_t param)
++{
++    static uint32_t args[NV2A_HOST_FX_MAX_ARGS];
++    static uint32_t n;
++
++    if (method >= NV2A_HOST_FX_METHOD_ARG
++            && method < NV2A_HOST_FX_METHOD_ARG + 4u * NV2A_HOST_FX_MAX_ARGS) {
++        uint32_t i = (method - NV2A_HOST_FX_METHOD_ARG) / 4u;
++        args[i] = param;
++        if (i + 1u > n)
++            n = i + 1u;
++        return;
++    }
++    if (method == NV2A_HOST_FX_METHOD_OP && (param & 0xFFFFFF00u) == NV2A_HOST_FX_MAGIC) {
++        if (nv2a_seam_active()) {
++            NvSeamGpu g;
++            seam_gpu(&g);
++            nv2a_seam_host_fx(&g, param & 0xFFu, args, n);
++        }
++        n = 0;
++        return;
++    }
++    note_unhandled(method, param);
++}
++
+ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+ {
+     /* BACK_END_WRITE_SEMAPHORE_RELEASE. The title's pointer already names the
+@@ -4803,6 +4832,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+         *r = param;
+         return;
+     }
++    if (subch == NV2A_HOST_FX_SUBCH) {     /* gtasa-ps5-recomp: a host effect */
++        host_fx_method(method, param);
++        return;
++    }
+     if (subch != 0) {                      /* 3D class lives on subchannel 0 */
+         note_unhandled(method, param);
+         return;
+diff --git a/src/kernel/nv2a_pb_seam.c b/src/kernel/nv2a_pb_seam.c
+index e590a22..24e350f 100644
+--- a/src/kernel/nv2a_pb_seam.c
++++ b/src/kernel/nv2a_pb_seam.c
+@@ -439,6 +439,13 @@ void nv2a_seam_draw(const NvSeamGpu *g, uint32_t prim, const NvSeamAttr *attr,
+     s_vsh.cull_enable = cull;
+ }
+ 
++void nv2a_seam_host_fx(const NvSeamGpu *g, uint32_t op, const uint32_t *args, uint32_t n)
++{
++    sync_gpu(g);
++    if (s_be->on_host_fx)
++        s_be->on_host_fx(op, args, n);
++}
++
+ void nv2a_seam_flip_ready(const NvSeamGpu *g)
+ {
+     sync_gpu(g);
+diff --git a/src/kernel/nv2a_pb_seam.h b/src/kernel/nv2a_pb_seam.h
+index a760f72..c306f2e 100644
+--- a/src/kernel/nv2a_pb_seam.h
++++ b/src/kernel/nv2a_pb_seam.h
+@@ -21,6 +21,7 @@
+ #define XBOXRECOMP_NV2A_PB_SEAM_H
+ 
+ #include <stdint.h>
++#include "nv2a_host_fx.h"   /* gtasa-ps5-recomp */
+ 
+ /* The surface and blend state of nv2a_pb_gpu that the backend reads, copied
+  * from the executor before each event. Same meanings as the fork's fields:
+@@ -59,6 +60,8 @@ void nv2a_seam_draw(const NvSeamGpu *g, uint32_t prim, const NvSeamAttr *attr,
+                     const uint32_t *idx, uint32_t idx_count, int inline_data,
+                     const uint32_t *inline_buf, uint32_t inline_bytes,
+                     int program, int cull_off);
++/* A host effect (nv2a_pb_state.h, NV2A_HOST_FX_*), gtasa-ps5-recomp. */
++void nv2a_seam_host_fx(const NvSeamGpu *g, uint32_t op, const uint32_t *args, uint32_t n);
+ /* FLIP_STALL reached (all of the frame's draws are in). */
+ void nv2a_seam_flip_ready(const NvSeamGpu *g);
+ /* The flip: present the surface at DMA offset `offset`, w x h, `pitch`. */
+diff --git a/src/kernel/nv2a_pb_state.h b/src/kernel/nv2a_pb_state.h
+index b6250a8..74e075a 100644
+--- a/src/kernel/nv2a_pb_state.h
++++ b/src/kernel/nv2a_pb_state.h
+@@ -29,6 +29,7 @@
+ #ifndef XBOXRECOMP_NV2A_PB_STATE_H
+ #define XBOXRECOMP_NV2A_PB_STATE_H
+ 
++#include "nv2a_host_fx.h"   /* gtasa-ps5-recomp: on_host_fx */
+ #include <stdint.h>
+ #include "nv2a_vsh_cpu.h"   /* NV2A_VSH_SLOTS / NV2A_VSH_CONSTANTS */
+ 
+@@ -395,8 +396,15 @@ struct nv2a_pb_backend {
+      * the GPU draws it during the hold rather than after it (BO-74: the
+      * frame is done by the vblank, as the console's would be). Ack thread. */
+     void (*on_flip_ready)(void);
++    /* on_host_fx (optional; gtasa-ps5-recomp): a host effect the title's
++     * own code asked for in its command stream (subchannel 7, see
++     * nv2a_host_fx.h), where it stands among the draws: `op` and its
++     * `n` argument words. Runs on the colour surface the stream has set.
++     * Ack thread. NULL: the request is dropped. */
++    void (*on_host_fx)(uint32_t op, const uint32_t *args, uint32_t n);
+ };
+ 
++
+ /* Route the executor's events to `backend`. NULL restores the CPU rasteriser.
+  * Call before the executor starts, or from the ack thread. */
+ void nv2a_pb_set_backend(const struct nv2a_pb_backend *backend);
+diff --git a/src/platform/recomp_env.h b/src/platform/recomp_env.h
+index 4418f8c..8ef35a6 100644
+--- a/src/platform/recomp_env.h
++++ b/src/platform/recomp_env.h
+@@ -391,6 +391,8 @@ extern "C" {
+     X(UI_SCALE_HOLD,     DEBUG, "ui_scale_hold",   NULL,                       "graphics.ui_scale held off whatever the setting and the environment say: =1 on any platform (a way to rule the upscaling out when a GPU fault is chased); not held by default anywhere") \
+     X(UI_SCALE_CACHE_MB, DEBUG, "ui_scale_cache_mb", NULL,                     "=n: size bound of graphics.ui_scale's disk cache of scaled textures, in MB (default 256); 0: no disk cache") \
+     X(UI_SCALE_LOG,      DEBUG, "ui_scale_log",    NULL,                       "one line per texture and kind of draw that binds it (use 1: a 2D draw, 2: another, 3: both), with texrep_dump's hash and the factor it is uploaded at: what graphics.ui_scale's rule catches (Metal, Vulkan)") \
++    X(HOSTFX_LOG,        DEBUG, "hostfx",          NULL,                       "a line for the first host effects (gtasa-ps5-recomp: the PS2 colour filter and radiosity a title asks for in its pushbuffer) and a count every 600: the target, its sizes, drawn or not (Vulkan)") \
++    X(HOSTFX_DUMP,       DEBUG, "hostfx_dump",     NULL,                       "<prefix>: every 300th flip, each host effect's target before and after it as <prefix>FLIP_OP_pre.hfx / _post.hfx (\"HFX1\", w, h, op, 16 argument words, then BGRA8 rows; 8-bit targets only), for checking the effects against their models offline (Vulkan)") \
+     X(TEXUP_LOG,         DEBUG, "texup_log",       NULL,                       "graphics.texture_upscale: one line per job (found on disk, computed, swapped, dropped) and the governor's pauses (nv2a_texup.h)") \
+     X(FILMUP_AB,         DEBUG, "filmup_ab",       NULL,                       "=n: graphics.film_upscale cycles off, cheap, best every n flips (BO-136: before/after shots of one film moment)") \
+     X(TEXUP_CTL,         DEBUG, "texup_ctl",       NULL,                       "=file: every 30 flips the file's first line is graphics.texture_upscale (0 off, 1 fsrcnnx, 2 nnedi3, optional second number the scale): a test's live switch") \

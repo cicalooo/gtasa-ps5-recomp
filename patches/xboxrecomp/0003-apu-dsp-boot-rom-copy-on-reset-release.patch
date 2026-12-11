@@ -1,0 +1,129 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] apu: copy DSP scratch into program memory when GPRST/EPRST releases a DSP
+
+On hardware the MCPX boot ROM copies the first 0x800 words of a DSP's
+scratch space into its program memory when the DSP leaves reset (xemu:
+dsp_bootstrap). DirectSound builds the EP image in EP scratch and then
+checks EPPMEM+0x18 on every DirectSoundDoWork; with the stubbed DSPs nothing
+did the copy, so every call took the "DSPs were reset" path and stalled
+10 ms in KeStallExecutionProcessor.
+
+The GP/EP windows are plain memory, so GPRST/EPRST are polled once per APU
+frame next to the doorbell ack. RECOMP_APU_DSP_BOOT=0 turns it off.
+
+---
+diff --git a/src/apu/apu_dsp.c b/src/apu/apu_dsp.c
+index bd36f2a..629b3e9 100644
+--- a/src/apu/apu_dsp.c
++++ b/src/apu/apu_dsp.c
+@@ -24,6 +24,7 @@
+ 
+ #include "apu_state.h"
+ #include "fpconv.h"
++#include "../kernel/xbox_memory_layout.h"   /* xbox_GetMemoryOffset */
+ 
+ #include <stdlib.h>
+ #include <string.h>
+@@ -155,6 +156,85 @@ static uint32_t *dsp_ack_auto_slot(MCPXAPUState *d)
+     return (uint32_t *)(mcpx_apu_phys(page) + GP_DOORBELL_OFFSET);
+ }
+ 
++/* ── DSP boot copy ───────────────────────────────────────────────────────
++ *
++ * When GPRST or EPRST releases a DSP from reset, the MCPX boot ROM copies the
++ * first 0x800 words of that DSP's scratch space into its program memory, and
++ * the DSP starts there (xemu: dsp_bootstrap, from gp_write and ep_write).
++ * DirectSound depends on the copy without running anything: it builds the EP
++ * image (the title's DOLBY section) in EP scratch, releases the EP, and from
++ * then on CMcpxAPU::ServiceDeferredCommandsLow compares a word of EP program
++ * memory (EPPMEM + 0x18, which the image fills with 0x00CCCCCC) on every
++ * DirectSoundDoWork. A mismatch means "the DSPs were reset under us": it
++ * restarts the APU output and stalls 10 ms in KeStallExecutionProcessor. With
++ * no copy that was every call; GTA San Andreas's mission scripts call
++ * DoWork often enough to spend two thirds of the run in that stall.
++ *
++ * The GP and EP windows are plain memory (xbox_memory_layout.c leaves them
++ * untrapped), so their reset registers are polled once per APU frame, like
++ * the doorbell. No DSP code runs: program memory only ends up holding what
++ * the title loaded, as on hardware. RECOMP_APU_DSP_BOOT=0 turns it off. */
++#define APU_VA_GP          0xFE830000u          /* GP window, guest VA */
++#define APU_VA_EP          0xFE850000u          /* EP window, guest VA */
++#define DSP_BOOT_WORDS     0x800u
++static uint32_t s_dsp_rst_seen[2];               /* last GPRST, EPRST seen */
++static int s_dsp_boot_on = -1;
++
++static void dsp_boot_poll_one(MCPXAPUState *d, int ep)
++{
++    const uint32_t run = NV_PAPU_GPRST_GPRST | NV_PAPU_GPRST_GPDSPRST;
++    uint8_t *win = (uint8_t *)xbox_GetMemoryBase();
++    uint32_t rst, sge_tab, max_sge, i, n = 0;
++    uint32_t *pmem;
++
++    if (!win)
++        return;
++    win = (uint8_t *)((uintptr_t)xbox_GetMemoryOffset()
++                      + (ep ? APU_VA_EP : APU_VA_GP));
++    rst = *(volatile uint32_t *)(win + NV_PAPU_GPRST);  /* EPRST: same offset */
++    if ((rst & run) != run || (s_dsp_rst_seen[ep] & run) == run) {
++        s_dsp_rst_seen[ep] = rst;
++        return;
++    }
++    s_dsp_rst_seen[ep] = rst;
++
++    /* Released: scratch byte offset o lives in the page SGE[o / 4096] names
++     * (8 bytes an entry, the page first), as xemu's scratch_rw walks it. */
++    sge_tab = qatomic_read(&d->regs[ep ? NV_PAPU_EPSADDR : NV_PAPU_GPSADDR]);
++    max_sge = qatomic_read(&d->regs[ep ? NV_PAPU_EPSMAXSGE : NV_PAPU_GPSMAXSGE]);
++    pmem = (uint32_t *)(win + NV_PAPU_GPPMEM);           /* EPPMEM: same offset */
++    if (sge_tab) {
++        for (i = 0; i < DSP_BOOT_WORDS; i++) {
++            uint32_t off = i * 4u, entry = off >> 12, page;
++
++            if (entry > max_sge)
++                break;
++            page = *(const uint32_t *)mcpx_apu_phys(sge_tab + entry * 8u);
++            if (!page)
++                break;
++            pmem[i] = *(const uint32_t *)mcpx_apu_phys(page + (off & 0xFFFu))
++                      & 0x00FFFFFFu;               /* 24-bit DSP words */
++            n++;
++        }
++    }
++    fprintf(stderr, "[APU] %sRST 0x%X: %s released; boot copy of %u word(s)"
++                    " from scratch (SGE table 0x%08X) into %s program memory\n",
++            ep ? "EP" : "GP", rst, ep ? "EP" : "GP", n, sge_tab,
++            ep ? "EP" : "GP");
++}
++
++static void dsp_boot_poll(MCPXAPUState *d)
++{
++    if (s_dsp_boot_on < 0) {
++        const char *e = getenv("RECOMP_APU_DSP_BOOT");
++        s_dsp_boot_on = !(e && (!strcmp(e, "0") || !strcmp(e, "off")));
++    }
++    if (!s_dsp_boot_on)
++        return;
++    dsp_boot_poll_one(d, 0);
++    dsp_boot_poll_one(d, 1);
++}
++
+ void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
+ {
+     int i;
+@@ -163,6 +243,7 @@ void mcpx_apu_dsp_ack_poll(MCPXAPUState *d)
+         dsp_ack_init();
+     if (!d->ram_ptr)
+         return;
++    dsp_boot_poll(d);
+     if (s_dsp_ack_auto) {
+         uint32_t *slot = dsp_ack_auto_slot(d);
+         if (slot && *slot) {
+@@ -195,6 +276,8 @@ void mcpx_apu_dsp_init(MCPXAPUState *d)
+     s_dsp_ack_auto = 0;
+     s_dsp_ack_auto_page = 0;
+     s_gp_in_reset = 0;
++    s_dsp_rst_seen[0] = s_dsp_rst_seen[1] = 0;
++    s_dsp_boot_on = -1;
+ 
+     /* Allocate minimal DSP state for GP and EP.
+      * We need these to exist so reset doesn't crash,

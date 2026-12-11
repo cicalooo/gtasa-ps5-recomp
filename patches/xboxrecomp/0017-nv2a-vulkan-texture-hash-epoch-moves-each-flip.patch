@@ -1,0 +1,41 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] nv2a vulkan: the texture hash epoch moves each flip
+
+Patch 0008's stand-in for the fork's pacing layer (src/kernel/nv2a_vk_host.c)
+had xbox_PictureStepsCur return 0. kernel_pacing.h gives -1 for a picture
+the game pushed no steps for, as with high refresh off (this port has no
+high refresh); 0 means a blended picture between two simulation steps, in
+which the title's CPU has not run. The texture and cube-map caches start a
+new hash epoch only when the value is not 0 (BO-282.6, tex_epoch), so the
+epoch never moved: a texture was hashed once, when first uploaded, and
+bytes the title later loaded at the same address, size, format and pitch
+were never seen.
+
+GTA San Andreas streams textures into memory it has freed: the radar tiles
+of the frontend map and the minimap came out as rail track and sea from
+textures last seen at their addresses, a cutscene model in another model's
+texture (Ryder in Cleaning the Hood), and places now and then wore the
+wrong texture. With -1 every flip starts a new epoch, and each texture a
+flip binds is hashed again once in it, as the fork does with high refresh
+off.
+---
+diff --git a/src/kernel/nv2a_vk_host.c b/src/kernel/nv2a_vk_host.c
+index 7499b59..1fc205a 100644
+--- a/src/kernel/nv2a_vk_host.c
++++ b/src/kernel/nv2a_vk_host.c
+@@ -109,7 +109,14 @@ int nv2a_vk_host_present_filter(void)
+ uint64_t xbox_FlipHostPeriodNs(void) { return 0; }
+ uint32_t xbox_HostFlipIntervalAsked(void) { return 0; }
+ void     xbox_HostPauseIdleFn(void (*fn)(void)) { (void)fn; }
+-int      xbox_PictureStepsCur(void) { return 0; }
++/* gtasa-ps5-recomp: -1, the value kernel_pacing.h gives for a picture the
++ * game pushed no steps for (high refresh off, as here). It was 0, a blended
++ * picture between two steps: the texture and cube caches' hash epoch then
++ * never moved, a texture was hashed once, when first uploaded, and bytes
++ * the title later loaded at the same address, size and format were never
++ * seen (GTA SA's streamed radar tiles drawn as rail track, a cutscene
++ * model in another model's texture). */
++int      xbox_PictureStepsCur(void) { return -1; }
+ unsigned xbox_PictureStepsDepthMax(void) { return 0; }
+ int      xbox_FrametimeOn(void) { return 0; }
+ void     xbox_FrametimeGpu(double gpu_ms, double tu_ms, double tu_pred)

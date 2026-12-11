@@ -1,0 +1,140 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] [LOAD] line: guest code and pushbuffer executor load
+
+With the guest CPU lock on, beside the [GUEST] line (once per 600
+vblanks): the share of the interval a guest thread ran guest code (the
+lock held, not let go of for a kernel call or a wait; 100% means the one
+guest CPU is the limit) and the share the pushbuffer executor spent on
+new commands (100% means the executor is). Two clock reads per kernel
+call and per pushbuffer segment.
+---
+diff --git a/src/kernel/kernel_guest_cpu.c b/src/kernel/kernel_guest_cpu.c
+index 693defc..c72df53 100644
+--- a/src/kernel/kernel_guest_cpu.c
++++ b/src/kernel/kernel_guest_cpu.c
+@@ -215,6 +215,18 @@ static void turn_ended(uint64_t end_ns, int kind, uint32_t where)
+  * at once and the holder waits. A joining or handing-over thread (a
+  * preemption) queues behind every waiter and asks only past the quantum,
+  * the round robin of equal priorities. */
++/* Load: how long the CPU sat free (no guest thread running guest code: all
++ * in kernel calls or waits), for the [GUEST] line. Under s_lock. */
++static uint64_t s_free_t0, s_free_ns;
++
++static void free_ended(void)
++{
++    if (s_free_t0) {
++        s_free_ns += xbox_HostNowNs() - s_free_t0;
++        s_free_t0 = 0;
++    }
++}
++
+ static void guest_cpu_acquire(int barge)
+ {
+     unsigned my;
+@@ -223,6 +235,7 @@ static void guest_cpu_acquire(int barge)
+     EnterCriticalSection(&s_lock);
+     if (s_free && !s_granted && (barge || !s_waiting)) {
+         s_free = 0;
++        free_ended();
+     } else {
+         my = s_next_ticket++;
+         s_waiting++;
+@@ -241,6 +254,7 @@ static void guest_cpu_acquire(int barge)
+                 preempt_set(1);
+         }
+         s_free = 0;
++        free_ended();
+         s_granted = 0;
+         s_head++;
+         s_waiting--;
+@@ -275,6 +289,7 @@ static void guest_cpu_handoff(int kind, uint32_t where)
+     EnterCriticalSection(&s_lock);
+     preempt_set(0);                     /* the waiter's turn comes now */
+     s_free = 1;
++    s_free_t0 = xbox_HostNowNs();
+     InterlockedExchange(&s_owner_tid, 0);
+     if (s_waiting) {
+         s_granted = 1;
+@@ -296,6 +311,7 @@ static void guest_cpu_soft_release(int kind, uint32_t where, int wake)
+     t_soft_where = where;
+     EnterCriticalSection(&s_lock);
+     s_free = 1;
++    s_free_t0 = t_soft_ns;
+     InterlockedExchange(&s_owner_tid, 0);
+     if (wake && s_waiting)
+         WakeAllConditionVariable(&s_cv);
+@@ -482,9 +498,27 @@ void xbox_GuestCpuReport(void)
+ 
+     if (!xbox_GuestCpuOn())
+         return;
++    static uint64_t last_ns;
++    uint64_t now, wall, free_ns, exec_ns;
++    extern uint64_t xbox_Nv2aExecBusyTake(void);
++
+     xbox_GuestCpuStatsGet(&s, 1);
+     if (!s.turns && !s.releases)
+         return;
++    /* Load over the interval: guest code running (100% = the one guest CPU
++     * is the limit) and the pushbuffer executor at work. */
++    now = xbox_HostNowNs();
++    EnterCriticalSection(&s_lock);
++    if (s_free_t0) {
++        s_free_ns += now - s_free_t0;
++        s_free_t0 = now;
++    }
++    free_ns = s_free_ns;
++    s_free_ns = 0;
++    LeaveCriticalSection(&s_lock);
++    exec_ns = xbox_Nv2aExecBusyTake();
++    wall = last_ns ? now - last_ns : 0;
++    last_ns = now;
+     fprintf(stderr, "  [GUEST] cpu: turns %ld (preempts %ld), kernel calls %ld"
+             " of which switched %ld, waits %ld; longest turn %.2f ms (%s),"
+             " longest wait %.2f ms\n",
+@@ -492,5 +526,9 @@ void xbox_GuestCpuReport(void)
+             s.max_turn_us / 1000.0,
+             where_str(s.max_turn_kind, s.max_turn_where, w, sizeof w),
+             s.max_wait_us / 1000.0);
++    if (wall)
++        fprintf(stderr, "  [LOAD] guest code %.1f%%, pushbuffer executor %.1f%% of %.1f s\n",
++                free_ns >= wall ? 0.0 : 100.0 * (double)(wall - free_ns) / (double)wall,
++                100.0 * (double)exec_ns / (double)wall, wall / 1e9);
+     fflush(stderr);
+ }
+diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
+index a01d6e8..e140e8d 100644
+--- a/src/kernel/xbox_memory_layout.c
++++ b/src/kernel/xbox_memory_layout.c
+@@ -1732,6 +1732,15 @@ int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data)
+ int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms) { (void)timeout_ms; return 1; }
+ #endif
+ 
++/* The executor's time at work on new commands, for the [LOAD] line
++ * (kernel_guest_cpu.c); taken and zeroed there. */
++static volatile uint64_t s_exec_busy_ns;
++
++uint64_t xbox_Nv2aExecBusyTake(void)
++{
++    return __atomic_exchange_n(&s_exec_busy_ns, 0, __ATOMIC_RELAXED);
++}
++
+ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+ {
+     volatile uint32_t *regs = (volatile uint32_t *)param;
+@@ -1824,6 +1833,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+                     extern int  nv2a_pb_dma_walk(void);
+                     extern void nv2a_pb_scan_segment(uint32_t, uint32_t);
+ 
++                    uint64_t exec_t0 = xbox_HostNowNs();
+                     if (nv2a_pb_dma_walk()) {
+                         uint32_t get_now = *(volatile uint32_t *)
+                                            ((char *)regs + NV2A_USER_DMA_GET);
+@@ -1859,6 +1869,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+                                                  XBOX_CONTIG_BASE | (put    & 0x0FFFFFFFu));
+                         }
+                     }
++                    __atomic_add_fetch(&s_exec_busy_ns, xbox_HostNowNs() - exec_t0,
++                                       __ATOMIC_RELAXED);
+                     /* Periodic, because what the title submits at init is not
+                      * what it submits once it is drawing a menu, and the
+                      * question the survey answers is about the latter. */

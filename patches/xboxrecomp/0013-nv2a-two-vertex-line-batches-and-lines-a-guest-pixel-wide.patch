@@ -1,0 +1,149 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] nv2a: draw two-vertex line batches; lines a guest pixel wide
+
+An inline-array or immediate-mode batch of fewer than three vertices was
+dropped before it reached a backend, whatever its primitive. One line from
+DrawVerticesUP is an inline array of two. GTA San Andreas draws the gradient
+of its realtime shadows that way (RwIm2DRenderLine, a line for each row of a
+32x32 camera), so the gradient raster was never drawn and the shadow's
+multiply read whatever its memory held. The least a batch now needs is its
+primitive's: 1 for points, 2 for lines, 3 otherwise.
+
+Lines were also one host pixel wide at any render scale, which leaves gaps
+between rows drawn a line each (3.5 of every 4.5 host rows at 4.5x). The
+fork's answer, BO-385's nv2a_lines_expand through its CPU vertex-program
+interpreter, is not carried; the line pipelines use the device's wideLines
+instead, where it has them, for a line as wide as the render scale. Without
+wideLines, lines stay one host pixel wide.
+
+---
+diff --git a/NOTICE-takedawn.md b/NOTICE-takedawn.md
+index 3be72da..347097f 100644
+--- a/NOTICE-takedawn.md
++++ b/NOTICE-takedawn.md
+@@ -71,8 +71,10 @@ the fork's NOTICE says:
+ 
+ Changed in the backend afterwards, each marked "gtasa-ps5-recomp": render
+ scale in half steps on any scale (`nv2a_backend_common.c`, patch 0009), a
+-texture cache of 4096 entries (`nv2a_pb_vulkan.c`, patch 0010), and an
+-X8R8G8B8 render target sampled with alpha 1 (`nv2a_pb_vulkan.c`, patch 0012).
++texture cache of 4096 entries (`nv2a_pb_vulkan.c`, patch 0010), an X8R8G8B8
++render target sampled with alpha 1 (`nv2a_pb_vulkan.c`, patch 0012), and lines
++as wide as the render scale where the device has wideLines (`nv2a_vk_core.c`
++.h and `nv2a_pb_vulkan.c`, patch 0013).
+ 
+ The fork's NOTICE sections that concern these files follow, as it gives them.
+ 
+diff --git a/src/d3d/nv2a_pb_vulkan.c b/src/d3d/nv2a_pb_vulkan.c
+index f2d908e..793f6c2 100644
+--- a/src/d3d/nv2a_pb_vulkan.c
++++ b/src/d3d/nv2a_pb_vulkan.c
+@@ -2275,6 +2275,17 @@ static VkPipeline pipeline_new(const PsoKey *k, int prewarm)
+     rs.polygonMode = VK_POLYGON_MODE_FILL;
+     rs.depthClampEnable = clip_range_on() ? VK_TRUE : VK_FALSE;   /* BO-332 */
+     rs.lineWidth = 1.0f;
++    /* gtasa-ps5-recomp: a line one guest pixel wide at the render scale, by
++     * the device's wideLines (BO-385's nv2a_lines_expand, the fork's way, is
++     * not carried: nv2a_wide_lines says no). One host pixel left gaps between
++     * the rows of GTA San Andreas's shadow gradient, drawn a line a row. */
++    if (k->topo == NV2A_TOPO_LINES && C && C->wide_lines) {
++        float lw = (float)nv2a_host_render_scale_x2() * 0.5f;
++        if (lw > C->max_line_width)
++            lw = C->max_line_width;
++        if (lw > 1.0f)
++            rs.lineWidth = lw;
++    }
+     memset(&ms, 0, sizeof ms);
+     ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+diff --git a/src/d3d/nv2a_vk_core.c b/src/d3d/nv2a_vk_core.c
+index f22dedc..dca5751 100644
+--- a/src/d3d/nv2a_vk_core.c
++++ b/src/d3d/nv2a_vk_core.c
+@@ -375,6 +375,14 @@ static int make_device(void)
+         fprintf(stderr, "[vulkan] %s: no depthClamp or shaderClipDistance; depth clips"
+                 " at the near and far planes\n", s_core.name);
+     }
++    /* gtasa-ps5-recomp: wide lines, so a line is one guest pixel wide at the
++     * render scale (nv2a_pb_vulkan.c's line pipelines). Optional: without
++     * them lines stay one host pixel wide. */
++    if (have2.features.wideLines) {
++        f2.features.wideLines = VK_TRUE;
++        s_core.wide_lines = 1;
++        s_core.max_line_width = s_core.props.limits.lineWidthRange[1];
++    }
+     s_core.max_aniso = have2.features.samplerAnisotropy
+                      ? s_core.props.limits.maxSamplerAnisotropy : 0.0f;
+     if (!have12.hostQueryReset)
+diff --git a/src/d3d/nv2a_vk_core.h b/src/d3d/nv2a_vk_core.h
+index 8e1a65d..fc2d2fb 100644
+--- a/src/d3d/nv2a_vk_core.h
++++ b/src/d3d/nv2a_vk_core.h
+@@ -51,6 +51,8 @@ struct nvk_core {
+     int                              demote;         /* shaderDemoteToHelperInvocation on: SPIR-V 1.6's discard */
+     float                            max_aniso;      /* samplerAnisotropy on: the limit; else 0 */
+     int                              bc;             /* textureCompressionBC on: BC1/BC3 images (texture packs, BO-312) */
++    int                              wide_lines;     /* wideLines on (gtasa-ps5-recomp: lines at the render scale) */
++    float                            max_line_width; /* lineWidthRange[1] with wideLines */
+     int                              depth_clamp;    /* depthClamp and shaderClipDistance on: the title's clip range, not the far plane (BO-332) */
+     char                             name[256];
+ };
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index 78e8c43..2549290 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -4240,6 +4240,21 @@ static void draw_primitive(void)
+  * float and D3DCOLOR formats every inline batch actually uses; a packed
+  * sub-dword attribute would need the unpadded layout.
+  */
++/* The fewest vertices a primitive of the batch draws anything with: a point
++ * 1, a line 2, a triangle 3. One line from DrawVerticesUP is an inline array
++ * of two (GTA San Andreas draws its shadow gradient that way, a line a row,
++ * with RwIm2DRenderLine). */
++static uint32_t prim_min_vertices(uint32_t prim)
++{
++    switch (prim) {
++    case NV_PRIM_POINTS:     return 1;
++    case NV_PRIM_LINES:
++    case NV_PRIM_LINE_LOOP:
++    case NV_PRIM_LINE_STRIP: return 2;
++    default:                 return 3;
++    }
++}
++
+ static void draw_inline_array(void)
+ {
+     VertexAttr saved[NV_VERTEX_ATTRS];
+@@ -4265,7 +4280,7 @@ static void draw_inline_array(void)
+         goto out;
+ 
+     count = (s_gpu.inline_count * 4) / vsize;
+-    if (count < 3 || count > NV_MAX_INDICES)
++    if (count < prim_min_vertices(s_gpu.prim) || count > NV_MAX_INDICES)
+         goto out;
+     for (a = 0; a < NV_VERTEX_ATTRS; a++)
+         if (s_gpu.attr[a].size)
+@@ -4303,7 +4318,7 @@ static void draw_immediate(void)
+     VertexAttr saved[NV_VERTEX_ATTRS];
+     uint32_t i;
+ 
+-    if (s_gpu.imm_count < 3)
++    if (s_gpu.imm_count < prim_min_vertices(s_gpu.prim))
+         return;
+ 
+     memcpy(saved, s_gpu.attr, sizeof saved);
+diff --git a/src/kernel/nv2a_vk_host.c b/src/kernel/nv2a_vk_host.c
+index e953910..dabc1f9 100644
+--- a/src/kernel/nv2a_vk_host.c
++++ b/src/kernel/nv2a_vk_host.c
+@@ -26,7 +26,9 @@
+  *   size helpers are the fork's, unchanged.
+  *
+  *   Wide lines (the fork's nv2a_wide_lines.c, which runs vertex programs
+- *   through its own CPU interpreter): line lists are drawn as lines.
++ *   through its own CPU interpreter): line lists are drawn as lines, as wide
++ *   as the render scale where the device has wideLines (pipeline_new in
++ *   nv2a_pb_vulkan.c).
+  */
+ #include <stddef.h>
+ #include <stdint.h>

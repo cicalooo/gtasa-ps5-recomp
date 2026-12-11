@@ -1,0 +1,86 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] executor: a fixed-function vertex transformed once per batch
+
+raster_batch_program lit, transformed and texture-generated every index of
+a fixed-function batch, so a vertex shared by several triangles of an
+indexed batch was done again for each. In San Andreas those batches are
+RenderWare's immediate-mode 3D (water, shadows, particles, clouds) and
+the path was the largest part of the executor's walk on the Vulkan back
+end. A repeat index now copies the first result (a stamped table of 65536
+indices; larger ones are transformed every time). Vertex programs are left
+out, as the NV2A lets them write their constants. The report line counts
+the vertices and the repeats.
+---
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index 2977b45..96b21a8 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -366,6 +366,7 @@ static struct {
+     float    composite[16];
+     int      composite_set;
+     uint32_t batches_ffp;
++    uint64_t verts_ffp, verts_ffp_reused;  /* indices, and those a repeat */
+ } s_gpu;
+ 
+ /* The last value written to every Kelvin method, as the GPU's register file
+@@ -3740,15 +3741,45 @@ static void xf_set_viewport(void)
+     s_xf_o[2] = of[2];
+ }
+ 
++/* A fixed-function batch's vertices, each transformed once (gtasa-ps5-
++ * recomp). An indexed batch names a vertex at every triangle that shares it
++ * (RenderWare's immediate-mode 3D: water, shadows, particles, clouds), and
++ * each index used to be lit, transformed and texture-generated again. The
++ * result depends only on the index and the batch's state, so a repeat copies
++ * the first one. Vertex programs are left out: on the NV2A they may write
++ * their constants. Indices past the table are transformed every time. */
++#define XF_SEEN 65536u
++static struct { uint32_t stamp, at; } s_xf_seen[XF_SEEN];
++static uint32_t s_xf_stamp;
++
+ static void raster_batch_program(void)
+ {
+     uint32_t i, n = s_gpu.idx_count;
++    int ffp = !batch_uses_program();
+ 
+     if (!s_xf && !(s_xf = (Nv2aVshOutput *)calloc(NV_MAX_INDICES, sizeof *s_xf)))
+         return;
+-    for (i = 0; i < n; i++)
+-        if (!transform_vertex(s_gpu.idx[i], &s_xf[i]))
++    if (ffp && ++s_xf_stamp == 0) {
++        memset(s_xf_seen, 0, sizeof s_xf_seen);
++        s_xf_stamp = 1;
++    }
++    for (i = 0; i < n; i++) {
++        uint32_t ix = s_gpu.idx[i];
++
++        if (ffp && ix < XF_SEEN && s_xf_seen[ix].stamp == s_xf_stamp) {
++            s_xf[i] = s_xf[s_xf_seen[ix].at];
++            s_gpu.verts_ffp_reused++;
++            continue;
++        }
++        if (!transform_vertex(ix, &s_xf[i]))
+             return;                                    /* no program loaded */
++        if (ffp && ix < XF_SEEN) {
++            s_xf_seen[ix].stamp = s_xf_stamp;
++            s_xf_seen[ix].at = i;
++        }
++    }
++    if (ffp)
++        s_gpu.verts_ffp += n;
+     xf_set_viewport();
+     {
+         const VertexAttr *tc = texcoord_attr();
+@@ -5520,8 +5551,10 @@ void nv2a_pb_exec_report(void)
+                     " %u triangles dropped behind the eye\n",
+             s_gpu.batches_program, s_gpu.verts_program, s_gpu.tris_behind);
+     if (s_gpu.batches_ffp)
+-        fprintf(stderr, "[GPU] fixed-function transform: %u batches\n",
+-                s_gpu.batches_ffp);
++        fprintf(stderr, "[GPU] fixed-function transform: %u batches, %llu vertices"
++                        " (%llu repeats copied)\n", s_gpu.batches_ffp,
++                (unsigned long long)s_gpu.verts_ffp,
++                (unsigned long long)s_gpu.verts_ffp_reused);
+     fprintf(stderr, "[GPU]   of the rest: %u degenerate/NaN, %u off-surface,"
+                     " %u drawn; pixels %llu written, %llu depth-failed;"
+                     " x %.0f..%.0f y %.0f..%.0f z %g..%g\n",

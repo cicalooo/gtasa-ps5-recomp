@@ -1,0 +1,329 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] executor: a lean fixed-function vertex, a copy-free clip test
+
+Fixed-function batches are transformed on the CPU for the Vulkan back end,
+and in San Andreas that was the largest single part of the executor's time
+on the console (27-35% of the wall clock in busy scenes, RECOMP_TRACE=
+pb_split). About three quarters of those vertices come from batches with
+lighting, texture generation and texture matrices all off. Such a batch
+now runs ffp_plain_vertex: ffp_vertex's arithmetic in the same order,
+without the per-vertex checks of the features that are off and the
+attribute lookups, the matrix as four-lane vectors keeping each lane's
+order, and the float position, D3DCOLOR and absent attributes read
+directly (checked equal bit for bit over 134 M vertices). The
+clip test reads the corners' positions without copying the corners, and
+the seam's triangles skip the software rasteriser's record. Linux: about
+95-100 ns a vertex -> 74-79; console (first part) 97 -> 74. The pb_split report shows the back end's
+share of the fixed-function time.
+---
+diff --git a/src/kernel/nv2a_backend_common.c b/src/kernel/nv2a_backend_common.c
+index d9a9877..2f32b76 100644
+--- a/src/kernel/nv2a_backend_common.c
++++ b/src/kernel/nv2a_backend_common.c
+@@ -436,12 +436,12 @@ void nv2a_split_report(void)
+             SPD(vkx_ticks[VKX_TEXBIND]) * draw_scale * per);
+     fprintf(stderr, "  [SPLIT]   rehash %.0f (%.0f MB) %.1f%%, uploads %.0f (%.0f MB) %.1f%%,"
+                     " target hashes %.0f (%.0f MB) %.1f%%, target syncs %.0f %.1f%%,"
+-                    " fixed-function %.0f batches %.0f vertices %.1f%%\n",
++                    " fixed-function %.0f batches %.0f vertices %.1f%% (back end's draw %.1f%%)\n",
+             SPD(rehash), SPD(rehash_kb) / 1024.0, SPD(rehash_ticks) * per,
+             SPD(up), SPD(up_kb) / 1024.0, SPD(up_ticks) * per,
+             SPD(own_hash), SPD(own_kb) / 1024.0, SPD(own_ticks) * per,
+             SPD(syncs), SPD(sync_ticks) * per,
+-            SPD(ffp), SPD(ffp_verts), SPD(ffp_ticks) * per);
++            SPD(ffp), SPD(ffp_verts), SPD(ffp_ticks) * per, SPD(ffp_draw_ticks) * per);
+ #undef SPD
+     s_split_prev = c;
+     s_split_tsc = tsc;
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index 25dac33..0e194ed 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -368,6 +368,7 @@ static struct {
+     int      composite_set;
+     uint32_t batches_ffp;
+     uint64_t verts_ffp, verts_ffp_reused;  /* indices, and those a repeat */
++    uint32_t batches_ffp_plain;            /* ffp_plain_vertex's */
+ } s_gpu;
+ 
+ /* The last value written to every Kelvin method, as the GPU's register file
+@@ -2295,6 +2296,142 @@ static int ffp_vertex(uint32_t index, Nv2aVshOutput *out)
+     return 1;
+ }
+ 
++/* gtasa-ps5-recomp: ffp_vertex for a batch with lighting, texture generation
++ * and texture matrices all off (in San Andreas about three quarters of the
++ * fixed-function vertices: untextured coloured triangle lists). The same
++ * arithmetic in the same order, without the per-vertex checks of the
++ * features that are off and without looking up the attributes again. */
++/* The composite's columns as vectors: lane i of col[j] is m[4i + j], so
++ * col[0] * x + col[1] * y + col[2] * z + col[3] * w gives each lane the
++ * scalar sum in its order. */
++typedef float FfpV4 __attribute__((vector_size(16)));
++
++typedef struct {
++    FfpV4 col[4];
++    const float *off;
++    float sx, sy;
++    const VertexAttr *pos, *colour, *tex[4];
++    const uint8_t *mem;
++    int pos_f3;              /* position: three floats in guest memory */
++    int col_d3d;             /* colour: a D3DCOLOR in guest memory */
++} FfpPlain;
++
++static int ffp_plain_batch(FfpPlain *k)
++{
++    uint32_t st, i;
++    const VertexAttr *a;
++
++    if (s_reg[0x0314 / 4])                          /* lighting */
++        return 0;
++    for (st = 0; st < 4; st++) {
++        const uint32_t *mode = &s_reg[(0x03C0 + 16 * st) / 4];
++
++        if (s_reg[(0x0420 + 4 * st) / 4])           /* texture matrix */
++            return 0;
++        for (i = 0; i < 3; i++)                     /* as texture_generation */
++            if (mode[i] == TEXGEN_NORMAL || mode[i] == TEXGEN_REFLECTION
++                || (mode[i] == TEXGEN_SPHERE && i != 2))
++                return 0;
++    }
++    for (i = 0; i < 4; i++)
++        for (st = 0; st < 4; st++)
++            k->col[i][st] = s_gpu.composite[4 * st + i];
++    k->off = nv2a_vsh_constant(59);
++    k->sx = s_gpu.aa_sx;
++    k->sy = s_gpu.aa_sy;
++    k->pos = &s_gpu.attr[0];
++    k->colour = color_attr();
++    k->tex[0] = texcoord_attr();
++    for (st = 1; st < 4; st++)
++        k->tex[st] = &s_gpu.attr[9 + st];
++    k->mem = (const uint8_t *)xbox_GetMemoryOffset();
++    a = k->pos;
++    k->pos_f3 = !s_gpu.inline_active && a->type == 2 && a->size == 3
++             && a->stride && a->offset;
++    a = k->colour;
++    k->col_d3d = !s_gpu.inline_active && a->type == 0 && a->size
++              && a->stride && a->offset;
++    return 1;
++}
++
++/* fetch_attr for the two common cases, read the same way. */
++static inline int ffp_plain_pos(const FfpPlain *k, uint32_t index, float in[4])
++{
++    uint64_t at;
++
++    if (!k->pos_f3)
++        return fetch_attr(k->pos, index, in);
++    at = (uint64_t)k->pos->offset + (uint64_t)index * k->pos->stride;
++    if (!guest_span_ok(at, 12))
++        return 0;
++    memcpy(in, k->mem + at, 12);
++    in[3] = 1.0f;
++    return 1;
++}
++
++static inline int ffp_plain_colour(const FfpPlain *k, uint32_t index, float c[4])
++{
++    uint64_t at;
++    const uint8_t *p;
++
++    if (!k->col_d3d)
++        return fetch_attr(k->colour, index, c);
++    at = (uint64_t)k->colour->offset + (uint64_t)index * k->colour->stride;
++    if (!guest_span_ok(at, 4)) {
++        c[0] = c[1] = c[2] = 0.0f;
++        c[3] = 1.0f;
++        return 0;
++    }
++    p = k->mem + at;
++    c[0] = (float)p[2] / 255.0f;
++    c[1] = (float)p[1] / 255.0f;
++    c[2] = (float)p[0] / 255.0f;
++    c[3] = (float)p[3] / 255.0f;
++    return 1;
++}
++
++static int ffp_plain_vertex(const FfpPlain *k, uint32_t index, Nv2aVshOutput *out)
++{
++    float in[4], clip[4], c[4], w, r;
++    FfpV4 acc;
++    int i;
++
++    if (!ffp_plain_pos(k, index, in))
++        return 0;
++    acc = k->col[0] * in[0];
++    acc = acc + k->col[1] * in[1];
++    acc = acc + k->col[2] * in[2];
++    acc = acc + k->col[3] * in[3];
++    memcpy(clip, &acc, sizeof clip);
++    w = clip[3];
++    if (fabsf(w) <= 1e-6f)
++        return 0;
++    r = nv2a_vsh_rcc(w);
++    for (i = 0; i < 3; i++)
++        out->pos[i] = clip[i] * r + k->off[i];
++    out->pos[0] *= k->sx;
++    out->pos[1] *= k->sy;
++    out->pos[3] = w;
++    if (!ffp_plain_colour(k, index, c))
++        c[0] = c[1] = c[2] = c[3] = 1.0f;
++    for (i = 0; i < 4; i++) {
++        out->d0[i] = c[i] < 0.0f ? 0.0f : c[i] > 1.0f ? 1.0f : c[i];
++        out->d1[i] = 0.0f;
++        out->fog[i] = 0.0f;
++    }
++    for (i = 0; i < 4; i++) {
++        const VertexAttr *t = k->tex[i];
++
++        if (!t->size || !t->stride) {               /* as fetch_attr */
++            out->tex[i][0] = out->tex[i][1] = out->tex[i][2] = 0.0f;
++            out->tex[i][3] = 1.0f;
++        } else {
++            fetch_attr(t, index, out->tex[i]);
++        }
++    }
++    return 1;
++}
++
+ /* An untransformed batch drawn as if it were screen space smears a few pixels
+  * into the corner, so the batch has to be classified before it is rasterised.
+  *
+@@ -3441,6 +3578,26 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
+     int k;
+     static int no_rc = -1;
+ 
++    /* The seam's back end rasterises (gtasa-ps5-recomp): the same refusals as
++     * below, without filling the software rasteriser's triangle record. */
++    if (s_seam_collect) {
++        const float *p = va->pos, *q = vb->pos, *r = vc->pos;
++        uint32_t bpp = surface_bpp();
++
++        if (bpp != 4 && bpp != 2)
++            return;
++        if (p[3] <= 0.0f || q[3] <= 0.0f || r[3] <= 0.0f) {
++            s_gpu.tris_behind++;
++            return;
++        }
++        area = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
++        if (area == 0.0f || area != area) {
++            s_gpu.xf_degenerate++;
++            return;
++        }
++        seam_push(va, vb, vc);
++        return;
++    }
+     if (no_rc < 0)
+         no_rc = getenv("RECOMP_NO_COMBINERS") != NULL;
+     memset(&T, 0, sizeof T);
+@@ -3646,12 +3803,17 @@ static void raster_xf_clipped(const Nv2aVshOutput *a, const Nv2aVshOutput *b,
+     }
+     planes = near_z ? 2 : 1;
+     in[0] = a; in[1] = b; in[2] = c;
++    /* The planes' distances from the corners' positions alone; the corners
++     * are copied only for a triangle that is cut (gtasa-ps5-recomp: the
++     * copies were most of the cost of a triangle wholly in view). */
+     for (i = 0; i < 3; i++) {
+-        p0[i] = *in[i];
++        Nv2aVshOutput h;
++
++        h.pos[3] = in[i]->pos[3];
+         for (j = 0; j < 3; j++)
+-            p0[i].pos[j] = in[i]->pos[j] * in[i]->pos[3];
++            h.pos[j] = in[i]->pos[j] * in[i]->pos[3];
+         for (pl = 0; pl < planes; pl++) {
+-            float d = xf_clip_dist(&p0[i], pl);
++            float d = xf_clip_dist(&h, pl);
+             if (d != d || d - d != 0.0f)
+                 return;                       /* not finite: no position at all */
+             if (d < 0.0f)
+@@ -3662,6 +3824,11 @@ static void raster_xf_clipped(const Nv2aVshOutput *a, const Nv2aVshOutput *b,
+         raster_xf_triangle(a, b, c);
+         return;
+     }
++    for (i = 0; i < 3; i++) {
++        p0[i] = *in[i];
++        for (j = 0; j < 3; j++)
++            p0[i].pos[j] = in[i]->pos[j] * in[i]->pos[3];
++    }
+     n = xf_clip_poly(p0, n, 0, p1);
+     if (planes > 1 && n)
+         n = xf_clip_poly(p1, n, 1, p0);
+@@ -3756,7 +3923,8 @@ static uint32_t s_xf_stamp;
+ static void raster_batch_program(void)
+ {
+     uint32_t i, n = s_gpu.idx_count;
+-    int ffp = !batch_uses_program();
++    int ffp = !batch_uses_program(), plain;
++    FfpPlain k = { 0 };
+ 
+     if (!s_xf && !(s_xf = (Nv2aVshOutput *)calloc(NV_MAX_INDICES, sizeof *s_xf)))
+         return;
+@@ -3764,6 +3932,9 @@ static void raster_batch_program(void)
+         memset(s_xf_seen, 0, sizeof s_xf_seen);
+         s_xf_stamp = 1;
+     }
++    plain = ffp && ffp_plain_batch(&k);
++    if (plain)
++        s_gpu.batches_ffp_plain++;
+     for (i = 0; i < n; i++) {
+         uint32_t ix = s_gpu.idx[i];
+ 
+@@ -3772,7 +3943,8 @@ static void raster_batch_program(void)
+             s_gpu.verts_ffp_reused++;
+             continue;
+         }
+-        if (!transform_vertex(ix, &s_xf[i]))
++        if (plain ? !ffp_plain_vertex(&k, ix, &s_xf[i])
++                  : !transform_vertex(ix, &s_xf[i]))
+             return;                                    /* no program loaded */
+         if (ffp && ix < XF_SEEN) {
+             s_xf_seen[ix].stamp = s_xf_stamp;
+@@ -4108,14 +4280,21 @@ static void draw_primitive(void)
+                 struct nv2a_split *sp = nv2a_split;
+                 uint64_t f0 = sp ? nv2a_split_tick() : 0;
+ 
++                uint64_t f1 = 0;
++
+                 s_seam_collect = 1;
+                 raster_batch_program();
+                 s_seam_collect = 0;
++                if (sp)
++                    f1 = nv2a_split_tick();
+                 seam_flush_ffp();
+                 if (sp) {
++                    uint64_t f2 = nv2a_split_tick();
++
+                     sp->ffp++;
+                     sp->ffp_verts += s_gpu.idx_count;
+-                    sp->ffp_ticks += nv2a_split_tick() - f0;
++                    sp->ffp_ticks += f2 - f0;
++                    sp->ffp_draw_ticks += f2 - f1;
+                 }
+             }
+         } else {
+@@ -5560,8 +5739,8 @@ void nv2a_pb_exec_report(void)
+                     " %u triangles dropped behind the eye\n",
+             s_gpu.batches_program, s_gpu.verts_program, s_gpu.tris_behind);
+     if (s_gpu.batches_ffp)
+-        fprintf(stderr, "[GPU] fixed-function transform: %u batches, %llu vertices"
+-                        " (%llu repeats copied)\n", s_gpu.batches_ffp,
++        fprintf(stderr, "[GPU] fixed-function transform: %u batches (%u plain), %llu vertices"
++                        " (%llu repeats copied)\n", s_gpu.batches_ffp, s_gpu.batches_ffp_plain,
+                 (unsigned long long)s_gpu.verts_ffp,
+                 (unsigned long long)s_gpu.verts_ffp_reused);
+     fprintf(stderr, "[GPU]   of the rest: %u degenerate/NaN, %u off-surface,"
+diff --git a/src/kernel/nv2a_pb_split.h b/src/kernel/nv2a_pb_split.h
+index ee50131..9455d16 100644
+--- a/src/kernel/nv2a_pb_split.h
++++ b/src/kernel/nv2a_pb_split.h
+@@ -121,7 +121,7 @@ struct nv2a_split {
+     /* gtasa-ps5-recomp: fixed-function batches transformed on the CPU for
+      * the Vulkan back end (nv2a_pb_exec.c), always timed. */
+     uint32_t ffp, ffp_verts;
+-    uint64_t ffp_ticks;
++    uint64_t ffp_ticks, ffp_draw_ticks;   /* all, and the back end's draw */
+ };
+ 
+ extern struct nv2a_split *nv2a_split;   /* NULL: off */

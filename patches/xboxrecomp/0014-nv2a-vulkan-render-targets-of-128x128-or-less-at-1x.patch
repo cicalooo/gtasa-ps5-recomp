@@ -1,0 +1,216 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] nv2a vulkan: render targets of 128x128 or less at 1x
+
+GTA San Andreas's realtime shadow is drawn in small targets: a 64x64
+camera, then a 32x32 copy, blur and gradient, and a one-texel border line
+round the result. Every quad and line runs through texel centres (D3D's
+convention), which on the NV2A covers the edge texels whole at 1x (patch
+0015 gives Vulkan the NV2A's rules for it). Scaled, they cover half of
+each, and a wide line stops at its last vertex: the border strip
+left a 3x3 block of host pixels at each corner never written, holding what
+the seed read from the guest's bytes there. The ground draw reaches well
+past the shadow and clamps to the target's edge, so the ground beyond each
+corner took that block's colour. Seen at 6x as large wedges of ground
+beside the player, one nearly black (a corner of 0xEBEBEB) and one magenta
+(0x4EEB4E, ground times one minus green), changing with each session's
+stale bytes.
+
+A target of at most 128x128 guest pixels is now drawn at 1x whatever the
+render scale (RECOMP_RT_NATIVE_MAX=<n> moves the bound; 0 scales every
+target), and so is its depth target. Line width becomes dynamic state on
+line pipelines, set at each line draw from the target's own scale, and the
+polygon offset's slope part follows the target's scale too. The shadow is
+then the title's to the texel, and as soft as the Xbox draws it.
+
+An occlusion query drawn into such a target would still be counted at the
+render scale's area; GTA San Andreas draws its own into the frame.
+
+---
+diff --git a/NOTICE-takedawn.md b/NOTICE-takedawn.md
+index 347097f..a2b8825 100644
+--- a/NOTICE-takedawn.md
++++ b/NOTICE-takedawn.md
+@@ -72,9 +72,11 @@ the fork's NOTICE says:
+ Changed in the backend afterwards, each marked "gtasa-ps5-recomp": render
+ scale in half steps on any scale (`nv2a_backend_common.c`, patch 0009), a
+ texture cache of 4096 entries (`nv2a_pb_vulkan.c`, patch 0010), an X8R8G8B8
+-render target sampled with alpha 1 (`nv2a_pb_vulkan.c`, patch 0012), and lines
++render target sampled with alpha 1 (`nv2a_pb_vulkan.c`, patch 0012), lines
+ as wide as the render scale where the device has wideLines (`nv2a_vk_core.c`
+-.h and `nv2a_pb_vulkan.c`, patch 0013).
++.h and `nv2a_pb_vulkan.c`, patch 0013), and render targets of 128x128 or less
++drawn at 1x, with lines and polygon offset at the target's own scale
++(`nv2a_pb_vulkan.c`, patch 0014).
+ 
+ The fork's NOTICE sections that concern these files follow, as it gives them.
+ 
+diff --git a/src/d3d/nv2a_pb_vulkan.c b/src/d3d/nv2a_pb_vulkan.c
+index 793f6c2..c0e62bf 100644
+--- a/src/d3d/nv2a_pb_vulkan.c
++++ b/src/d3d/nv2a_pb_vulkan.c
+@@ -1004,6 +1004,49 @@ static void rt_free(RenderTarget *rt)
+     memset(rt, 0, sizeof *rt);
+ }
+ 
++/* gtasa-ps5-recomp: a render target of at most 128 x 128 guest pixels is
++ * drawn at 1x, whatever the render scale (RECOMP_RT_NATIVE_MAX=<n> moves the
++ * bound; 0 scales every target). A target that small is an effect's working
++ * surface, and the title covers it texel for texel: GTA San Andreas's
++ * realtime shadow is a 64x64 camera, a 32x32 copy, blur and gradient, and a
++ * one-texel border line round the result, every quad and line through texel
++ * centres (D3D's convention). At 1x those cover the edge texels whole; scaled
++ * they cover half of each, and a line stops at its last vertex: the border
++ * strip left a 3x3 block of host pixels at each corner of the shadow never
++ * written, holding what the seed read from the guest's bytes there. The
++ * ground draw reaches well past the shadow and clamps to the target's edge,
++ * so the ground beyond each corner took that block's colour: wedges of it
++ * nearly black or magenta, from a session's stale bytes. At 1x the target is
++ * the title's to the texel, as on the NV2A, and the shadow as soft as the
++ * Xbox draws it. Its depth target (depth_target) is sized alike, and lines
++ * and polygon offset follow the target's own scale (rt_scale). An occlusion
++ * query drawn into such a target would still count at the render scale's
++ * area; GTA San Andreas draws its own into the frame. */
++static unsigned rt_native_max(void)
++{
++    static int max = -1;
++    if (max < 0) {
++        const char *e = getenv("RECOMP_RT_NATIVE_MAX");
++        max = e && *e ? atoi(e) : 128;
++        if (max < 0)
++            max = 0;
++    }
++    return (unsigned)max;
++}
++
++/* The scale, in halves, for a w x h guest target (nv2a_host_size_x2's x2). */
++static unsigned rt_scale_x2(uint32_t w, uint32_t h)
++{
++    unsigned m = rt_native_max();
++    return m && w <= m && h <= m ? 2u : nv2a_host_render_scale_x2();
++}
++
++/* The host pixels per guest pixel rt has (its columns' ratio). */
++static float rt_scale(const RenderTarget *rt)
++{
++    return rt->w ? (float)rt->hw / (float)rt->w : 1.0f;
++}
++
+ static DepthTarget *depth_target(uint32_t w, uint32_t h)
+ {
+     uint32_t zeta = nv2a_pb_vsh_state()->zeta_offset;
+@@ -1031,7 +1074,7 @@ static DepthTarget *depth_target(uint32_t w, uint32_t h)
+         garbage_push(&e->im, VK_NULL_HANDLE, NULL);
+         memset(e, 0, sizeof *e);
+     }
+-    nv2a_host_size_x2(w, h, nv2a_host_render_scale_x2(), s_max_dim, &e->hw, &e->hh);
++    nv2a_host_size_x2(w, h, rt_scale_x2(w, h), s_max_dim, &e->hw, &e->hh);
+     if (!nvk_image_new(&e->im, C->depth_format, e->hw, e->hh, 1,
+                        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                        VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))
+@@ -1394,10 +1437,10 @@ static int rt_grow(RenderTarget *rt, uint32_t w, uint32_t h)
+      * is 3), by the sizes each gives its present guest size. */
+     {
+         uint32_t kw, kh;
+-        nv2a_host_size_x2(rt->w, rt->h, nv2a_host_render_scale_x2(), s_max_dim, &kw, &kh);
++        nv2a_host_size_x2(rt->w, rt->h, rt_scale_x2(rt->w, rt->h), s_max_dim, &kw, &kh);
+         keep = rt->hw == kw && rt->hh == kh;
+     }
+-    nv2a_host_size_x2(w, h, nv2a_host_render_scale_x2(), s_max_dim, &hw, &hh);
++    nv2a_host_size_x2(w, h, rt_scale_x2(w, h), s_max_dim, &hw, &hh);
+     if (!keep)
+         rt_sync(rt, rt->pitch);
+     end_encoder();
+@@ -1442,7 +1485,7 @@ static int rt_make(RenderTarget *rt, uint32_t offset, uint32_t w, uint32_t h, ui
+ {
+     uint32_t hw, hh;
+ 
+-    nv2a_host_size_x2(w, h, nv2a_host_render_scale_x2(), s_max_dim, &hw, &hh);
++    nv2a_host_size_x2(w, h, rt_scale_x2(w, h), s_max_dim, &hw, &hh);
+     if (!rt_image_new(&rt->im, hw, hh, w, h))
+         return 0;
+     rt->offset = offset;
+@@ -2234,6 +2277,7 @@ static VkPipeline pipeline_new(const PsoKey *k, int prewarm)
+         VK_DYNAMIC_STATE_STENCIL_OP, VK_DYNAMIC_STATE_DEPTH_BIAS,
+         VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE,
+     };
++    VkDynamicState dyn_line[sizeof dyn / sizeof dyn[0] + 1];   /* and LINE_WIDTH */
+     uint32_t i;
+     VkResult r;
+ 
+@@ -2275,17 +2319,12 @@ static VkPipeline pipeline_new(const PsoKey *k, int prewarm)
+     rs.polygonMode = VK_POLYGON_MODE_FILL;
+     rs.depthClampEnable = clip_range_on() ? VK_TRUE : VK_FALSE;   /* BO-332 */
+     rs.lineWidth = 1.0f;
+-    /* gtasa-ps5-recomp: a line one guest pixel wide at the render scale, by
++    /* gtasa-ps5-recomp: a line one guest pixel wide at its target's scale, by
+      * the device's wideLines (BO-385's nv2a_lines_expand, the fork's way, is
+      * not carried: nv2a_wide_lines says no). One host pixel left gaps between
+-     * the rows of GTA San Andreas's shadow gradient, drawn a line a row. */
+-    if (k->topo == NV2A_TOPO_LINES && C && C->wide_lines) {
+-        float lw = (float)nv2a_host_render_scale_x2() * 0.5f;
+-        if (lw > C->max_line_width)
+-            lw = C->max_line_width;
+-        if (lw > 1.0f)
+-            rs.lineWidth = lw;
+-    }
++     * the rows of GTA San Andreas's shadow gradient, drawn a line a row. The
++     * width is dynamic state, set at each line draw: a small target is drawn
++     * at 1x (rt_scale_x2), the frame at the render scale. */
+     memset(&ms, 0, sizeof ms);
+     ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+@@ -2313,6 +2352,12 @@ static VkPipeline pipeline_new(const PsoKey *k, int prewarm)
+     dy.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+     dy.dynamicStateCount = (uint32_t)(sizeof dyn / sizeof dyn[0]);
+     dy.pDynamicStates = dyn;
++    if (k->topo == NV2A_TOPO_LINES && C && C->wide_lines) {
++        memcpy(dyn_line, dyn, sizeof dyn);
++        dyn_line[sizeof dyn / sizeof dyn[0]] = VK_DYNAMIC_STATE_LINE_WIDTH;
++        dy.dynamicStateCount++;
++        dy.pDynamicStates = dyn_line;
++    }
+     memset(&pr, 0, sizeof pr);
+     pr.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+     pr.colorAttachmentCount = 1;
+@@ -7297,9 +7342,9 @@ static void vk_on_draw(const struct nv2a_pb_draw *d)
+         n.sref = st ? (v->stencil_ref & 0xFFu) : 0u;
+         /* BO-10 polygon offset, as Metal: the constant part in the vertex
+          * stage (vp_scale.w); the slope part per host pixel, so times
+-         * render.scale (xemu PR #2240). */
++         * render.scale (xemu PR #2240) -- the target's own (rt_scale). */
+         n.slope = (s_enc_dt && use_z && v->poly_offset)
+-                ? v->poly_factor * (float)nv2a_host_render_scale_x2() * 0.5f : 0.0f;
++                ? v->poly_factor * rt_scale(rt) : 0.0f;
+         /* A negative height: D3D's y-up clip space onto rows from the top,
+          * as Metal's viewport. */
+         n.vw = rt->hw;
+@@ -7369,6 +7414,14 @@ static void vk_on_draw(const struct nv2a_pb_draw *d)
+                             &tset, 0, NULL);
+     vkCmdBindVertexBuffers(s_cmd, 0, 1, &s_ring[RING_VB].buf, &vb_off);
+     vkCmdBindIndexBuffer(s_cmd, s_ring[RING_IB].buf, ib_off, VK_INDEX_TYPE_UINT32);
++    /* gtasa-ps5-recomp: a line one guest pixel wide at its target's scale
++     * (pipeline_new made the width dynamic for lines). */
++    if (topo == NV2A_TOPO_LINES && C && C->wide_lines) {
++        float lw = rt_scale(rt);
++        if (lw > C->max_line_width)
++            lw = C->max_line_width;
++        vkCmdSetLineWidth(s_cmd, lw > 1.0f ? lw : 1.0f);
++    }
+     vkCmdDrawIndexed(s_cmd, nidx, 1, 0, 0, 0);
+     if (zb_split) {
+         dyn_off[1] = (uint32_t)uo_plain;
+diff --git a/src/kernel/nv2a_vk_host.c b/src/kernel/nv2a_vk_host.c
+index dabc1f9..7499b59 100644
+--- a/src/kernel/nv2a_vk_host.c
++++ b/src/kernel/nv2a_vk_host.c
+@@ -27,8 +27,8 @@
+  *
+  *   Wide lines (the fork's nv2a_wide_lines.c, which runs vertex programs
+  *   through its own CPU interpreter): line lists are drawn as lines, as wide
+- *   as the render scale where the device has wideLines (pipeline_new in
+- *   nv2a_pb_vulkan.c).
++ *   as their target's scale where the device has wideLines (pipeline_new and
++ *   vk_on_draw in nv2a_pb_vulkan.c).
+  */
+ #include <stddef.h>
+ #include <stdint.h>

@@ -1,0 +1,38 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] nv2a exec: light a batch that has no normal array
+
+With lighting on, lit_color gave up when the batch had no normal array,
+and the vertex took its colour stream instead, or white without one. The
+hardware lights such a batch with the normal's current value, the one the
+SET_VERTEX_DATA* methods left, as transform_vertex already reads an absent
+attribute for vertex programs. GTA San Andreas's mission-marker cylinder
+has no normals and no colours, and is lit with the material's colour in
+the scene ambient (0.6, 0, 0) at the material alpha (about 0.3): it drew
+opaque white instead of translucent red.
+
+---
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index 5b4ceef..2977b45 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -2082,10 +2082,17 @@ static int lit_color(uint32_t index, float out[4])
+     uint32_t mask = s_reg[0x03BC / 4], colmat = s_reg[0x0298 / 4], from;
+     int i, have_vc;
+ 
+-    if (!s_reg[0x0314 / 4] || !s_gpu.attr[2].size)
++    if (!s_reg[0x0314 / 4] || !fetch_attr(&s_gpu.attr[0], index, pos))
+         return 0;
+-    if (!fetch_attr(&s_gpu.attr[0], index, pos)
+-     || !fetch_attr(&s_gpu.attr[2], index, nrm))
++    /* gtasa-ps5-recomp: a lit batch with no normal array is still lit, with
++     * the normal's current value (the one SET_VERTEX_DATA* left, as
++     * transform_vertex reads an absent attribute), not drawn unlit in its
++     * colour stream. GTA San Andreas's mission-marker cylinder has neither
++     * normals nor colours: lit, it is the material's red ambient at the
++     * material alpha (0.6, 0, 0, ~0.3); unlit it was opaque white. */
++    if (!s_gpu.attr[2].size)
++        memcpy(nrm, s_gpu.imm_attr[2], sizeof nrm);
++    else if (!fetch_attr(&s_gpu.attr[2], index, nrm))
+         return 0;
+     have_vc = fetch_attr(color_attr(), index, vc);
+ 

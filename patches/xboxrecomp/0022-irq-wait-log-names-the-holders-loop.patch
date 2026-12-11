@@ -1,0 +1,154 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] irq: the wait log says where the gate holder is spinning
+
+Under RECOMP_DISPATCH_GATE a posted interrupt waits for the holder's next
+safe point, and a guest loop at DISPATCH_LEVEL that polls for the
+interrupt's effect with no kernel call never reaches one. The wait log
+named the holder's thread and the raise it made before the loop; the loop
+is what a fix needs. On x86-64 Linux and FreeBSD the log now signals the
+holder (SIGUSR2), which writes its own pc and frame-pointer chain: host
+addresses in the recompiled image that addr2line turns into the lifted,
+that is guest, functions.
+
+---
+diff --git a/src/kernel/kernel_hal.c b/src/kernel/kernel_hal.c
+index c2b5f3d..425417a 100644
+--- a/src/kernel/kernel_hal.c
++++ b/src/kernel/kernel_hal.c
+@@ -247,10 +247,24 @@ static void dispatch_gate_once(void)
+     InitOnceExecuteOnce(&s_dispatch_gate_once, dispatch_gate_init, NULL, NULL);
+ }
+ 
++#if defined(__x86_64__) && (defined(__linux__) || defined(__FreeBSD__))
++#define IRQ_HOLDER_PC 1
++#include <pthread.h>
++#include <signal.h>
++#include <ucontext.h>
++#include <unistd.h>
++/* The holder's thread, for the wait log's look at where it is spinning. */
++static pthread_t s_gate_owner_thread;
++#endif
++
+ static void gate_entered(void)
+ {
+-    if (t_gate_depth++ == 0)
++    if (t_gate_depth++ == 0) {
++#if defined(IRQ_HOLDER_PC)
++        s_gate_owner_thread = pthread_self();
++#endif
+         InterlockedExchange(&s_gate_owner, (LONG)GetCurrentThreadId());
++    }
+ }
+ 
+ static int gate_try(void)
+@@ -680,6 +694,100 @@ static void irql_release_due(void)
+     irq_release_point();
+ }
+ 
++#if defined(IRQ_HOLDER_PC)
++/* Where the holder is. "raised from host" names the raise, which happened
++ * before the loop that never reaches a safe point; the loop itself is what
++ * a fix has to find. The wait log signals the holder, and it reports its own
++ * pc and frame-pointer chain: host addresses in the recompiled image, which
++ * addr2line or nm turn into the lifted (= guest) functions. Built with frame
++ * pointers (the PS5 title is) the chain is the guest call stack; without
++ * them only the pc is reliable. */
++/* Filled by the holder in its handler, printed by the thread that asked:
++ * stdio is not async-signal-safe, and on the console stderr reaches the log
++ * through stdio rather than file descriptor 2. */
++#define IRQ_HOLDER_FRAMES 16
++static uintptr_t s_holder_trace[IRQ_HOLDER_FRAMES + 1];
++static volatile int s_holder_trace_n;
++
++static void irq_holder_pc_handler(int sig, siginfo_t *si, void *ctx)
++{
++    const ucontext_t *uc = (const ucontext_t *)ctx;
++    uintptr_t pc, fp, sp;
++    int n = 0, i;
++
++    (void)sig; (void)si;
++#if defined(__linux__)
++    /* glibc's gregset indices; the REG_ names need _GNU_SOURCE before the
++     * first libc header, which this file does not ask for. */
++    pc = (uintptr_t)uc->uc_mcontext.gregs[16];     /* REG_RIP */
++    fp = (uintptr_t)uc->uc_mcontext.gregs[10];     /* REG_RBP */
++    sp = (uintptr_t)uc->uc_mcontext.gregs[15];     /* REG_RSP */
++#else
++    pc = (uintptr_t)uc->uc_mcontext.mc_rip;
++    fp = (uintptr_t)uc->uc_mcontext.mc_rbp;
++    sp = (uintptr_t)uc->uc_mcontext.mc_rsp;
++#endif
++    s_holder_trace[n++] = pc;
++    /* Only frames that sit on this stack above the interrupted sp, each
++     * further up than the last: a register that is not a frame pointer ends
++     * the walk instead of faulting it. */
++    for (i = 0; i < IRQ_HOLDER_FRAMES; i++) {
++        const uintptr_t *f = (const uintptr_t *)fp;
++        if (fp < sp || fp - sp > (1u << 22) || (fp & 7))
++            break;
++        s_holder_trace[n++] = f[1];
++        if (f[0] <= fp)
++            break;
++        fp = f[0];
++    }
++    __atomic_store_n(&s_holder_trace_n, n, __ATOMIC_RELEASE);
++}
++
++static void irq_holder_pc(unsigned long tid)
++{
++    static int installed, reports;
++    int n, i, waited;
++
++    if (!installed) {
++        struct sigaction sa;
++        memset(&sa, 0, sizeof sa);
++        sa.sa_sigaction = irq_holder_pc_handler;
++        sa.sa_flags = SA_SIGINFO | SA_RESTART;
++        sigemptyset(&sa.sa_mask);
++        installed = sigaction(SIGUSR2, &sa, NULL) == 0 ? 1 : -1;
++        if (installed < 0) {
++            fprintf(stderr, "  [IRQ] holder probe: no SIGUSR2 handler\n");
++            fflush(stderr);
++        }
++    }
++    /* Still the holder: a thread that let go may have ended since. Twenty
++     * looks are plenty to place a loop. */
++    if (installed <= 0 || !tid || xbox_DispatchGateOwner() != tid || reports >= 20)
++        return;
++    reports++;
++    __atomic_store_n(&s_holder_trace_n, 0, __ATOMIC_RELAXED);
++    if (pthread_kill(s_gate_owner_thread, SIGUSR2) != 0)
++        return;
++    for (waited = 0; waited < 50; waited++) {
++        if (__atomic_load_n(&s_holder_trace_n, __ATOMIC_ACQUIRE))
++            break;
++        usleep(1000);
++    }
++    n = __atomic_load_n(&s_holder_trace_n, __ATOMIC_ACQUIRE);
++    if (!n) {
++        fprintf(stderr, "  [IRQ] holder probe: no answer from the holder\n");
++        fflush(stderr);
++        return;
++    }
++    fprintf(stderr, "  [IRQ] holder at host pc %p, return addresses",
++            (void *)s_holder_trace[0]);
++    for (i = 1; i < n; i++)
++        fprintf(stderr, " %p", (void *)s_holder_trace[i]);
++    fprintf(stderr, "\n");
++    fflush(stderr);
++}
++#endif
++
+ /* The holder has reached no safe point for RECOMP_IRQ_SAFE_MS with something
+  * pending: name it, and again every second while it lasts. The interrupt
+  * waits; on hardware it would preempt the holder, but here that is the
+@@ -722,6 +830,9 @@ static void irq_wait_check(uint64_t now)
+                                         : "; a guest loop here makes no "
+                                           "kernel call");
+     fflush(stderr);
++#if defined(IRQ_HOLDER_PC)
++    irq_holder_pc(tid);
++#endif
+ }
+ 
+ /* A device model's interrupt. With the gate free the caller delivers it

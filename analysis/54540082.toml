@@ -1,0 +1,1546 @@
+# gtasa-ps5-recomp: locked target binary.
+# Every hook, address map and config in this repo is keyed to this exact default.xbe.
+# Locked 2026-12-07 (Phase 0.1). Project decision: keep this header-edited copy rather than re-dump.
+# No game bytes are stored here; only hashes and layout metadata.
+
+[xbe]
+title_id     = 0x54540082
+title_name   = "Grand Theft Auto: San Andreas"
+edition      = "USA Original (Rev 0, black label)"
+build        = "sa_master_ntsc.exe, XDK 5849, linked 2005-05-10"
+size         = 4018176
+sha256       = "acdbd59a373b57b74d213fb6da9e46d3e1e853c98c6af468de7cf2d9257ebf3b"
+sha1         = "b20d2a8b3057cdc263c205dff0a4aefb436d3286"
+body_sha256  = "099f0e03f0b49d0943226492708eb1c64b7800ef1bb15a6bff523387294320c9"  # file[0x1000:]: section data only, independent of header edits
+base         = 0x10000
+entry_point  = 0x278ab9  # retail XOR key
+kernel_thunk = 0x375080  # retail XOR key
+
+[xbe.header_deviation]
+# The header differs from the Microsoft-signed retail Rev 0 header; the RSA signature itself is genuine retail.
+retail_rev0_sha1   = "1ceae5be753b3675ce8c5c79d7f496dfc0ad597d"  # clean Redump Rev 0 (SalustLab README)
+signed_header_sha1 = "534a9f0b1bede68efc25b4b05284e0e5016bb199"  # recovered from the retail RSA signature
+cert_region        = 0x7         # edited: region-free
+cert_allowed_media = 0x400001ff  # edited: all media + non-secure HDD
+unidentified_edits = "at least one more header field; not region/media/ratings/init_flags"
+code_check         = "20/20 SalustLab Rev 0 original-byte guards match; all 14 section digests valid"
+
+[[xbe.sections]]
+name   = ".text"
+vaddr  = 0x11000
+vsize  = 0x2c9c74
+raw    = 0x1000
+rsize  = 0x2c9c74
+flags  = 0x16
+sha256 = "b75bd9188a257ef62603a453bfcd11cf2df996fe30bd41435083267f9a05202c"
+
+[[xbe.sections]]
+name   = "D3DX"
+vaddr  = 0x2dac80
+vsize  = 0xe8
+raw    = 0x2cb000
+rsize  = 0xe4
+flags  = 0x7
+sha256 = "289b800fa3fa8dd20177edaa5421c22fda7a150603e44d30ae2085585d1dc870"
+
+[[xbe.sections]]
+name   = "DSOUND"
+vaddr  = 0x2dad80
+vsize  = 0x1e044
+raw    = 0x2cc000
+rsize  = 0x1ddd4
+flags  = 0x7
+sha256 = "23840f534769db84a341fa735dc55fafba470529aade1bd4c69c90dd0f227c21"
+
+[[xbe.sections]]
+name   = "WMADEC"
+vaddr  = 0x2f8de0
+vsize  = 0x1927c
+raw    = 0x2ea000
+rsize  = 0x1927c
+flags  = 0x7
+sha256 = "e2aab448b8dd659d63b5ef0a5a8f8f4c374364ec09c6d5613e54ab21e6319d86"
+
+[[xbe.sections]]
+name   = "XMV"
+vaddr  = 0x312060
+vsize  = 0x27fcc
+raw    = 0x304000
+rsize  = 0x27fbc
+flags  = 0x7
+sha256 = "4946cbc3194931bae7d1befb2508c9dc0535256cdaecc2187deb79c82403c295"
+
+[[xbe.sections]]
+name   = "XGRPH"
+vaddr  = 0x33a040
+vsize  = 0x20b24
+raw    = 0x32c000
+rsize  = 0x20b18
+flags  = 0x7
+sha256 = "f39c4d40db1651c5ab752d5f5417ceb817aeefda9bd0db47d05347964a148dce"
+
+[[xbe.sections]]
+name   = "D3D"
+vaddr  = 0x35ab80
+vsize  = 0x14418
+raw    = 0x34d000
+rsize  = 0x10b44
+flags  = 0x7
+sha256 = "cb0c4be7d67046955b9360c5226ffdeee24d820d3d18adc9780fab0496639ff5"
+
+[[xbe.sections]]
+name   = "XPP"
+vaddr  = 0x36efa0
+vsize  = 0x60e0
+raw    = 0x35e000
+rsize  = 0x60e0
+flags  = 0x7
+sha256 = "6fec9428e63f9a3a53ab96d15cbc8b30e8c9197cf7189783bc97c3032fb2485f"
+
+[[xbe.sections]]
+name   = ".rdata"
+vaddr  = 0x375080
+vsize  = 0x1d894
+raw    = 0x365000
+rsize  = 0x1d884
+flags  = 0x6
+sha256 = "133cb0b8bbb8a4465522605d99744d544a226a9cd654b85f31329ed0d805a403"
+
+[[xbe.sections]]
+name   = ".data"
+vaddr  = 0x392920
+vsize  = 0x3cf758
+raw    = 0x383000
+rsize  = 0x400a4
+flags  = 0x7
+sha256 = "62c2beeeac6d1cd2b9e2b60a06a1779466d47d11017b30108699f384c698a76d"
+
+[[xbe.sections]]
+name   = "DOLBY"
+vaddr  = 0x762080
+vsize  = 0x7180
+raw    = 0x3c4000
+rsize  = 0x716c
+flags  = 0x26
+sha256 = "f0a884e7a36c81d3f6e5254ea998ced15c326d5212f2dbc341c1afb3817c780d"
+
+[[xbe.sections]]
+name   = "$$XTIMAGE"
+vaddr  = 0x769200
+vsize  = 0x2800
+raw    = 0x3cc000
+rsize  = 0x2800
+flags  = 0x38
+sha256 = "1a3252c5b0610b49bf96ff6830af6f8fe1a536e10bbf93cf67b143e0c2890b9d"
+
+[[xbe.sections]]
+name   = "$$XSIMAGE"
+vaddr  = 0x76ba00
+vsize  = 0x4800
+raw    = 0x3cf000
+rsize  = 0x4800
+flags  = 0x38
+sha256 = "6186d3d95ea371ecd9e0af15da96157b8eeb145d442e52dfb3e5a44fb64a185e"
+
+[[xbe.sections]]
+name   = ".XTLID"
+vaddr  = 0x770200
+vsize  = 0x630
+raw    = 0x3d4000
+rsize  = 0x630
+flags  = 0x38
+sha256 = "8fa1dc8a8ee55b5341b85c744d39191e9841b4e05ed9c55f82747f3e7788fbfe"
+
+# ---------------------------------------------------------------------------
+# Phase 0.2 symbol anchors (2026-12-07). Applied to Ghidra by tools/ghidra/GtaApplySymbols.java.
+# Kernel imports (112) and XDK library functions (~480: D3D8/D3D8LTCG, DSOUND, XAPILIB, XGRAPHICS, XMV)
+# come from the ghidra-xbe loader + XbSymbolDatabase and are not duplicated here.
+# confidence: confirmed = semantic match in the decompile or 2+ independent proofs
+#             probable  = one strong proof
+#             shifted   = SalustLab Rev 1 data address minus 0x240 (Rev 0 .data shift), xrefs plausible, not decompiled
+# Code shift Rev 1 -> Rev 0 around PostFX/Weather is -0x2CF.
+# ---------------------------------------------------------------------------
+
+[[symbols]]
+name = "CPostEffects::Render"
+addr = 0x24c268
+kind = "func"
+confidence = "probable"
+evidence = "sole caller of both ColourFilter and Radiosity (PC: CPostEffects::Render)"
+
+[[symbols]]
+name = "CPostEffects::ColourFilter"
+addr = 0x24ed38
+kind = "func"
+confidence = "confirmed"
+evidence = "SalustLab rev0 patch site (Rev 1 0x24F007 - 0x2CF); function is exactly 300 B, as SalustLab states"
+
+[[symbols]]
+name = "CPostEffects::Radiosity"
+addr = 0x24dcbf
+kind = "func"
+confidence = "confirmed"
+evidence = "SalustLab rev0 patch site (Rev 1 0x24DF8E - 0x2CF); 1413 B body matches the Rev 1 range length"
+
+[[symbols]]
+name = "CTimer::GetCurrentTimeInCycles"
+addr = 0x110387
+kind = "func"
+confidence = "probable"
+evidence = "22 B wrapper around XAPI QueryPerformanceCounter, called by CTimer::Initialise"
+
+[[symbols]]
+name = "CTimer::Initialise"
+addr = 0x11039d
+kind = "func"
+confidence = "probable"
+evidence = "writes m_snTimeInMilliseconds and ms_fTimeScale; calls the QPC wrapper"
+
+[[symbols]]
+name = "CTimer::Update"
+addr = 0x11044f
+kind = "func"
+confidence = "probable"
+evidence = "sole caller of UpdateVariables; reads ms_fTimeScale"
+
+[[symbols]]
+name = "CTimer::UpdateVariables"
+addr = 0x11058d
+kind = "func"
+confidence = "confirmed"
+evidence = "uses the PC constants 0.05 (step/20), 3.0 (clamp), 1e-5 (floor); writes m_snTimeInMilliseconds"
+
+[[symbols]]
+name = "CTimer::m_snTimeInMilliseconds"
+addr = 0x56b78c
+kind = "data"
+confidence = "confirmed"
+evidence = "SalustLab Rev 1 0x56B9CC - 0x240; written by Initialise and UpdateVariables"
+
+[[symbols]]
+name = "CTimer::ms_fTimeScale"
+addr = 0x56b76c
+kind = "data"
+confidence = "confirmed"
+evidence = "SalustLab Rev 1 0x56B9AC - 0x240; written by Initialise, read by Update"
+
+[[symbols]]
+name = "CWeather::Update"
+addr = 0x25ff8e
+kind = "func"
+confidence = "confirmed"
+evidence = "SalustLab Rev 1 0x26025D - 0x2CF; writes OldWeatherType, reads ForcedWeatherType"
+
+[[symbols]]
+name = "CWeather::OldWeatherType"
+addr = 0x5e60bc
+kind = "data"
+confidence = "confirmed"
+evidence = "SalustLab Rev 1 0x5E62FC - 0x240; written by CWeather::Update"
+
+[[symbols]]
+name = "CWeather::NewWeatherType"
+addr = 0x5e60b8
+kind = "data"
+confidence = "shifted"
+evidence = "SalustLab Rev 1 0x5E62F8 - 0x240"
+
+[[symbols]]
+name = "CWeather::ForcedWeatherType"
+addr = 0x5e60b4
+kind = "data"
+confidence = "confirmed"
+evidence = "SalustLab Rev 1 0x5E62F4 - 0x240; read by CWeather::Update"
+
+[[symbols]]
+name = "CWeather::WeatherTypeInList"
+addr = 0x5e60ac
+kind = "data"
+confidence = "shifted"
+evidence = "SalustLab Rev 1 0x5E62EC - 0x240"
+
+[[symbols]]
+name = "CWeather::InterpolationValue"
+addr = 0x5e60a8
+kind = "data"
+confidence = "shifted"
+evidence = "SalustLab Rev 1 0x5E62E8 - 0x240"
+
+[[symbols]]
+name = "CClock::ms_nGameClockHours"
+addr = 0x55f19f
+kind = "data"
+confidence = "shifted"
+evidence = "SalustLab Rev 1 0x55F3DF - 0x240"
+
+[[symbols]]
+name = "CClock::ms_nGameClockMinutes"
+addr = 0x55f19e
+kind = "data"
+confidence = "shifted"
+evidence = "SalustLab Rev 1 0x55F3DE - 0x240"
+
+[[symbols]]
+name = "CTimeCycle::Initialise"
+addr = 0x156e9c
+kind = "func"
+confidence = "confirmed"
+evidence = "sole reference to the string TIMECYC.DAT (PC: CTimeCycle::Initialise opens TIMECYC.DAT)"
+
+[[symbols]]
+name = "CHandlingDataMgr::LoadHandlingData"
+addr = 0x155dec
+kind = "func"
+confidence = "confirmed"
+evidence = "sole reference to the string HANDLING.CFG"
+
+[[symbols]]
+name = "CStreaming::ReadIniFile"
+addr = 0x157e44
+kind = "func"
+confidence = "confirmed"
+evidence = "references stream.ini and the pe_* keys; SalustLab P7 patches its pe_* handlers"
+
+[[symbols]]
+name = "CFont::Initialise"
+addr = 0x1547cf
+kind = "func"
+confidence = "probable"
+evidence = "loads MODELS\\FONTS.TXD and MODELS\\XBXBTNS.TXD (PC loads FONTS.TXD + PCBTNS.TXD); Phase 6 glyph hook point"
+
+[[symbols]]
+name = "CHud::Initialise"
+addr = 0x154b7b
+kind = "func"
+confidence = "probable"
+evidence = "loads MODELS\\HUD.TXD"
+
+[[symbols]]
+name = "CWorld::Players"
+addr = 0x6c8cd8
+kind = "data"
+confidence = "confirmed"
+evidence = "SalustLab Rev 1 0x6C8F18 - 0x240; FindPlayer* index it with stride 0x190; m_pPed at +0"
+
+[[symbols]]
+name = "CWorld::PlayerInFocus"
+addr = 0x56ba14
+kind = "data"
+confidence = "confirmed"
+evidence = "SalustLab Rev 1 0x56BC54 - 0x240; FindPlayer* default index when the id is negative"
+
+[[symbols]]
+name = "FindPlayerPed"
+addr = 0x103118
+kind = "func"
+confidence = "confirmed"
+evidence = "returns Players[id < 0 ? PlayerInFocus : id].m_pPed"
+
+[[symbols]]
+name = "FindPlayerEntity"
+addr = 0x1030b1
+kind = "func"
+confidence = "confirmed"
+evidence = "returns ped->m_pVehicle if bInVehicle, else ped"
+
+[[symbols]]
+name = "FindPlayerSpeed"
+addr = 0x103040
+kind = "func"
+confidence = "confirmed"
+evidence = "returns &entity->m_vecMoveSpeed (+0x44) of the vehicle or ped"
+
+[[symbols]]
+name = "FindPlayerVehicle"
+addr = 0x103072
+kind = "func"
+confidence = "confirmed"
+evidence = "returns ped->m_pVehicle when in a vehicle; bool arg selects the remote vehicle (Players+0xB0); returns CVehicle*"
+
+[[symbols]]
+name = "CPlayerPed::CPlayerPed"
+addr = 0x189ce8
+kind = "func"
+confidence = "confirmed"
+evidence = "calls CPed ctor, sets vtable, links m_pPlayerData to Players[id], loads the playidles anim block; constructed by LoadPedPool into Players[0]"
+
+[[symbols]]
+name = "CPlayerPed::vftable"
+addr = 0x38bc00
+kind = "data"
+confidence = "confirmed"
+evidence = "vtable stored by the CPlayerPed constructor"
+
+[[symbols]]
+name = "CPed::CPed"
+addr = 0x16e09b
+kind = "func"
+confidence = "probable"
+evidence = "first call (base constructor) in CPlayerPed::CPlayerPed"
+
+[[symbols]]
+name = "CPools::LoadPedPool"
+addr = 0x164c97
+kind = "func"
+confidence = "probable"
+evidence = "save-block reader loop; on type 0 it pool-news a CPlayerPed and stores it in Players[0].m_pPed"
+
+[[symbols]]
+name = "XboxPad::ReadState"
+addr = 0xf5664
+kind = "func"
+confidence = "confirmed"
+evidence = "Xbox-only: sole caller of XInputGetState (17 B wrapper)"
+
+[[symbols]]
+name = "XboxPad::UpdateDevices"
+addr = 0xf546f
+kind = "func"
+confidence = "confirmed"
+evidence = "Xbox-only: XGetDeviceChanges hotplug, XInputOpen/Close, polls 4 ports; this pointer in ESI"
+
+[[symbols]]
+name = "XboxPad::Poll"
+addr = 0xf5458
+kind = "func"
+confidence = "probable"
+evidence = "Xbox-only: waits on XGetDeviceEnumerationStatus, then UpdateDevices; called from the game loop and the frontend"
+
+[layout]
+# Struct offsets confirmed on Rev 0
+CPlayerInfo_stride  = 0x190
+CPed_bInVehicle     = "0x46D bit0"
+CPed_m_pVehicle     = 0x58c
+CPhysical_m_vecMoveSpeed = 0x44
+CPlayerPed_m_pPlayerData = 0x480   # -> &CWorld::Players[id] + 4
+
+[calling_conventions]
+# LTCG register arguments seen so far. The lifter must not assume cdecl/thiscall.
+FindPlayerPed          = "player id in EAX"
+FindPlayerEntity       = "player id in EAX"
+FindPlayerSpeed        = "player id in EAX"
+FindPlayerVehicle      = "player id in EAX, bIncludeRemote on stack"
+"CPlayerPed::CPlayerPed" = "this in EBX, player id in EAX, bGroupCreated on stack"
+"XboxPad::UpdateDevices" = "this in ESI"
+"CPostEffects::Radiosity" = "limit, filterPasses, intensity on stack; renderPasses in EAX"
+"RwXbox::FlushAndDrawIndexed" = "cdecl (prim, count, indices)"
+
+[open_items]
+CVehicle  = "constructor and vtable not yet pinned; anchored only through FindPlayerVehicle and CPed::m_pVehicle"
+CPad      = "CPad::Pads / UpdatePads / GetPad not yet pinned; the Xbox device layer (XboxPad::*) is mapped"
+RenderWare = "RW Xbox driver function boundaries still heuristic (func_id); D3D8LTCG itself is anchored by XbSymbolDatabase (Direct3D_CreateDevice 0x35FC60, D3DDevice_Swap 0x3694A0; Phase 1.3)"
+
+[lift]
+# Phase 1.2 (2026-12-07): lifting fixes for xboxrecomp v0.19.0. tools/lift.sh turns them into tool inputs.
+# Audit method: every xboxrecomp function start and every Ghidra 12.1.4 function / computed jump compared.
+
+# 44 Ghidra function entries in .text/XDK code where xboxrecomp did not start a function (35 sat inside a larger
+# merged xboxrecomp function), plus 2 script-handler table entries neither tool found. Together they give the
+# 8 unrecovered switch tables a function start (jmp sites 0x6C917 0x6D392 0x6E0D8 0x6E663 0x7148E 0x764A7
+# 0x77354 0x787CE, 359 arms); without one, each switch lifted as an indirect tail call.
+seed_functions = [
+  0x015f37, 0x04dea7, 0x06c8f0, 0x06d36e, 0x06e0b5, 0x076483, 0x077321, 0x0787a8,
+  0x09ee9c, 0x09f75d, 0x0ce7a0, 0x0ce91a, 0x0e9d09, 0x0eaf35, 0x0eb399, 0x0eb7cb,
+  0x0eba6f, 0x0ec334, 0x0f03a8, 0x13af46, 0x15e49b, 0x16369e, 0x194788, 0x1efd53,
+  0x220a19, 0x2318d8, 0x24427e, 0x2442e2, 0x245d95, 0x2b7c32, 0x2b856e, 0x2b9700,
+  0x2da598, 0x2da6b5, 0x2da788, 0x2da83d, 0x2da8f8, 0x2da923, 0x2da9ff, 0x2daa2a,
+  0x2dab25, 0x34583c, 0x354cf4, 0x35558b,
+  0x06e633, 0x071466,  # script handler table entries 7 and 9 (see ScriptCommandHandlers); hold switch sites 0x6E663 / 0x7148E
+]
+
+# Data the sweep decoded as code. Never accept these as function starts.
+not_functions = [
+  0x12e2b1,  # pointer table right after FUN_0012E229 (Ghidra: pointer data); produced the phantom call target 0x12E2A1
+  0x36b63c,  # D3D-section data Ghidra made a function of (its first insn is ARPL); seeding it added junk + 6 phantom targets
+  0x358742,  # XGRPH string data reached only from a phantom call at 0x3576C5 (not an instruction); 9,240 B, 426 untranslatable insns
+]
+
+# Lifted bodies with privileged instructions. The runtime replaces these (step 1.4); never run the lifted body.
+privileged = [
+  { addr = 0x27c820, section = ".text (XAPI)", insns = "cli, sti", note = "unnamed XAPI helper; no direct callers; calls 0x27C7BC" },
+  { addr = 0x27cadc, section = ".text (XAPI)", insns = "cli, sti, sgdt, ljmp", note = "unnamed; reached from 0x27C820 via 0x27C7BC; mode switch / reboot path" },
+  { addr = 0x373d0e, section = "XPP", insns = "cli, sti", note = "peripheral (USB) driver; replaced by the input HLE" },
+]
+
+# Phase 1 gate (2026-12-08): virtual methods reached only through a vtable. The sweep folds a method that follows
+# another function's ret into that function, so it gets no dispatch entry and every virtual call to it is skipped
+# with EAX unchanged. GetTaskType-style slots 0x61154 (mov eax,0x38B) and 0x7959F were skipped ~30,000 times a run;
+# after the Big Smoke cutscene the garbage results became wild virtual calls and a stack run over 12.7 MB of guest
+# memory. tools/lift.sh step 3b runs tools/vtable_seeds.py over func_id's vtable_thunk list (3,194 candidates) and
+# keeps only addresses that are safe to split at: a real vtable (.rdata/.data, at least half known methods), not a
+# switch arm, disasm probe, nothing falls through into them (ret/jmp, padding, or a switch table before), and no
+# jump or switch arm crosses them to a non-function target. A first version without the vtable and switch-arm gates
+# kept 52; one of them (0x2A265B) cut the XAPI function 0x2A2580 off its switch arm 0x2A2716 and broke boot.
+vtable_seeds = "3 of 3,194 kept: 0x61154 and 0x7959F (the observed misses) and 0x9EE89; 3,190 rejected as non-vtables (1,626 are switch arms); disasm 15,460 -> 15,464 functions; no start lost; 0x5FC5B and 0x787A8 now end at their switch tables"
+
+# Not lift gaps; recorded so they are not re-investigated.
+ebp_arguments = "none: 135 functions read EBP at entry; all are SEH-prolog frames or CRT EH funclets (bridged by g_seh_ebp); the only callers that load EBP with a value are CRT EH code"
+x87 = "fully lifted; only ffree (8) and fnclex (2) are unmodelled; precision-control behaviour is a runtime watch item"
+pointer_jumps = "14 Ghidra computed-jump sites with one target are jmp [slot] through kernel thunks / data pointers, not switch tables"
+
+[runtime]
+# Phase 1.3 (2026-12-07), revised 1.4 (2026-12-08: XboxPlayMovie bypass removed, movies play): guest functions the game project implements by hand (src/*.c).
+# tools/lift.sh passes them to the recompiler as --manual-functions: their bodies are not generated and
+# every direct or indirect call reaches the hand-written version through recomp_lookup_manual().
+manual_functions = [
+  0x35d4a0,  # D3D::BlockOnTime -> src/gta_d3d.c: honest fence wait against the executor's semaphore
+  0x27853a,  # XAPI XGetGameRegion -> src/gta_xapi.c: North America (main() quits on any other region)
+  0x297900,  # RwCameraSetViewWindow -> src/gta_widescreen.c: Hor+ (GTASA_ASPECT) widens the scene camera's window
+]
+# Wrapped rather than replaced (src/gta_widescreen.c defines sub_X and runs the lifted body as sub_X_gen; tools/lift.sh
+# hands the sources to the lifter, which finds them there): 0xE2D2D (frustum planes, widened FOV), 0x137B8A
+# (TheCamera.m_mViewMatrix back to 4:3 for sprites), 0x24C268 (CPostEffects::Render: no 2D squeeze inside). Reached by
+# address only (recomp_manual.c): 0x2AB810, 0x2AB840. Entry hook (sub_X_enter, src/gta_hang.c): 0x11044F
+# (CTimer::Update counts frames for the hang report).
+# Upstream gaps found in xboxrecomp v0.19.0. Fixed here as patches/xboxrecomp/NNNN-*.patch (applied in order by
+# tools/apply_patches.sh at configure time; vendor/ itself is never committed to); each is written to go upstream.
+upstream_issues = [
+  "ExQueryNonVolatileSetting has no case for XC_FACTORY_GAME_REGION (0x104): returns 0 with STATUS_SUCCESS (worked around in src/gta_xapi.c, not patched)",
+  "0001 x86-64 POSIX MMIO decoder decoded MOV forms only: ALU/TEST/shift/IMUL/CMOVcc/SETcc/SSE forms added, with tests/mmio_decode_x86_64 (hardware oracle)",
+  "0002 AC97 bus-master write trap was armed on arm64 Linux only; x86-64 Linux fell through to a Win32-only path",
+  "0003 APU DSP reset release did not run the MCPX boot ROM copy (scratch -> PMEM): DirectSound restarted the EP with a 10 ms stall per update",
+  "0004 PsCreateSystemThreadEx ignored CreateSuspended: GTA's audio stream thread (0xBDD3A) ran before its run flag was set and exited",
+  "0005 nv2a note_drawn presented the largest surface drawn, which was GTA's 1024x512 swizzled post-effect target: black in game",
+  "0006 PVIDEO overlay unmodelled on POSIX: EnableOverlay(FALSE) spun forever at the end of a movie, and the SDL window never showed one",
+  "0007 nv2a GPU report fps used clock() (CPU time summed over all threads): in-game read ~10x low (0.5 fps reported, ~5 fps real)",
+  "0008 no GPU backend on Linux: the Vulkan backend of xenophobentx/xboxrecomp takedawn (f471db8, MIT; NOTICE-takedawn.md) ported behind its own seam (nv2a_pb_seam.c), RECOMP_PB_BACKEND=vulkan. Phase 2 M1, 2026-12-08: title, menus, Johnson house and Grove Street render; ~15 fps outdoors vs ~5 on the CPU rasteriser; markers translucent",
+  "0009 the Vulkan backend's frames reached the window through guest memory (written back every flip, SDL renderer at 640x480): takedawn's Vulkan presenter (fb_present_vulkan.c) driven by fb_present_sdl.c, slots copied on the GPU; RECOMP_RENDER_SCALE 1..5 in half steps (backend's half step generalised from 1.5 only); SMAA not carried",
+  "0010 takedawn Vulkan backend texture cache of 256 entries thrashed in GTA SA outdoors (~440 decode+uploads a frame, 7 fps at 4.5x): 4096 entries, 30 fps",
+  "0011 NtSetInformationFile(FileDispositionInformation) on POSIX unlinked the path, which fails for a directory: XDeleteSaveGame left an empty folder in UDATA for every overwritten save; an emptied directory is now removed with rmdir",
+  "0012 takedawn Vulkan backend sampled a render target through an X8R8G8B8 texture stage with the alpha its image held (the NV2A reads 1): GTA SA's ped shadow cameras resampled to their silhouettes' edges; the opaque view, as R5G6B5 had",
+  "0013 the executor dropped inline-array and immediate batches of fewer than 3 vertices whatever the primitive (one DrawVerticesUP line is 2: GTA SA's shadow gradient, RwIm2DRenderLine a row), and lines were 1 host pixel wide at any render scale: a primitive's own minimum, and wideLines at the render scale (takedawn's BO-385 CPU expansion not carried)",
+  "0014 takedawn Vulkan backend drew every render target at the render scale: GTA SA's 32x32 shadow raster, ringed with a one-texel border strip through the texel centres, kept a 3x3 block of host pixels at each corner unwritten (stale seed from guest bytes), and the ground draw clamps to the corners far past the shadow: black and magenta wedges beside the player at 6x; targets of 128x128 or less now draw at 1x (RECOMP_RT_NATIVE_MAX), with line width and polygon-offset slope per target",
+  "0015 takedawn Vulkan backend rasterised exact window positions and drew lines as rectangles: the NV2A truncates x and y to 1/16 pixel (xemu roundScreenCoords), so the D3D runtime's 0.53125 viewport offset puts a full-target quad's edge through the first pixel centre, and draws lines by the diamond-exit rule; GTA SA's shadow passes at 1x left their first row and column undrawn (a faint line on the ground) and the border strip a corner; both vertex shaders now snap, and lines use VK_EXT_line_rasterization bresenhamLines where offered",
+  "0016 tools.recomp could only wrap a function (sub_X_gen) or run code at its entry (sub_X_enter); a title tuned to one frame rate keeps per-frame arithmetic mid-function (GTA SA's swim resistance, car slow-down): `void at_XXXXXXXX(void)` in the manual file now runs just before that instruction in its lifted function (an extra block leader, so the flag state still flows in), and the CLI reports hooks that placed nowhere",
+  "tools.recomp lifts only tools.disasm functions.json, never func_id's vtable_thunk finds: vtable-only methods had no dispatch entry (worked around by tools/vtable_seeds.py, [lift].vtable_seeds; not patched). func_id's vtable scan also reports switch tables and data arrays as vtables (3,190 of 3,194 candidates here)",
+]
+# Toolkit switches the host turns on by default (src/main.c; GTASA_<name>=0 turns each off):
+#   RECOMP_EXT_VMA (GL driver vs the contiguous window), RECOMP_HEAP_RECLAIM (streaming exhausts 64 MB without it),
+#   RECOMP_GUEST_LOCK (CD-stream sync race 0x12AEA/0x12B9C, which the console's one CPU and thread priority hide).
+# Untranslated privileged instructions ([lift].privileged) are handled in recomp_unimpl (src/recomp_manual.c):
+# cli/sti are no-ops on the host; sgdt/ljmp (0x27CADC, reboot / mode switch) end the process with a message.
+
+# ---------------------------------------------------------------------------
+# Phase 0.3 symbols (2026-12-07): every function/global touched or referenced by the SalustLab P2-P7 patches.
+# Shifts Rev 1 -> Rev 0 used: .data/BSS -0x240, .rdata -0x228, D3D section and RW driver code -0x200,
+# PostFX code -0x2CF, timecyc loader / stream.ini parser -0xB9. Each mapping below was also checked in this binary.
+# kind "label" = a named address that is not a function entry (code site or data).
+# ---------------------------------------------------------------------------
+
+[[symbols]]
+name = "CPostEffects::Xbox_BlurPass"
+addr = 0x24e9db
+kind = "func"
+confidence = "confirmed"
+evidence = "Xbox-only, 504 B, sole call at Render+0x24C9BA; SalustLab Rev 1 0x24ECAA - 0x2CF; P2 cave"
+
+[[symbols]]
+name = "CPostEffects::Xbox_CopyBackbuffer"
+addr = 0x24b8ac
+kind = "func"
+confidence = "confirmed"
+evidence = "ends the scene camera, begins the postfx camera, draws BB into pRasterFrontBuffer; SalustLab FB_COPY Rev 1 0x24BB7B - 0x2CF"
+
+[[symbols]]
+name = "RwCameraBeginUpdate"
+addr = 0x297600
+kind = "func"
+confidence = "confirmed"
+evidence = "jmp [camera+0x18] (RwCamera.beginUpdate); SalustLab Rev 1 0x297800 - 0x200"
+
+[[symbols]]
+name = "RwCameraSetViewWindow"
+addr = 0x297900
+kind = "func"
+confidence = "confirmed"
+evidence = "stores RwV2d to camera+0x68/+0x6C and 1.0f (0x390654) over each to +0x70/+0x74, then RwFrameUpdateObjects(camera+4) if set; returns camera"
+
+[[symbols]]
+name = "RwFrameUpdateObjects"
+addr = 0x299c50
+kind = "func"
+confidence = "probable"
+evidence = "called by RwCameraSetViewWindow on the camera's frame (camera+4) after the view window changes"
+
+[[symbols]]
+name = "CameraSize"
+addr = 0x2741df
+kind = "func"
+confidence = "probable"
+evidence = "RenderWare skeleton helper: view window x = its float argument (tan(FOV/2) from 0x3CE0B8 x 0x390AA0 at every caller), y = x * raster height / width (camera+0x60), then RwCameraSetViewWindow"
+
+[[symbols]]
+name = "CCamera::CalculateDerivedValues"
+addr = 0xe2d2d
+kind = "func"
+confidence = "probable"
+evidence = "fsin/fcos of the FOV global 0x3CE0B8 x 0x390D00 into frustum normals (c,-s,0), (-c,-s,0) and (0,-s,-c), (0,-s,c) scaled by RsGlobal height/width; wrapped by src/gta_widescreen.c"
+
+[[symbols]]
+name = "CMatrix::UpdateMatrix"
+addr = 0x137b8a
+kind = "func"
+confidence = "probable"
+evidence = "copies right/up/at/pos (3 floats each) from the RwMatrix in eax into the CMatrix in ecx; called on 0x6C4C94 (TheCamera.m_mViewMatrix) with its attached matrix (0x6C4CD4) after the scene camera's begin-update; wrapped by src/gta_widescreen.c"
+
+[[symbols]]
+name = "RwCameraEndUpdate"
+addr = 0x2975f0
+kind = "func"
+confidence = "confirmed"
+evidence = "jmp [camera+0x1C] (RwCamera.endUpdate); SalustLab Rev 1 0x2977F0 - 0x200"
+
+[[symbols]]
+name = "RwXbox::FlushDeferredStates"
+addr = 0x2a0030
+kind = "func"
+confidence = "probable"
+evidence = "first callee of FlushAndDrawIndexed; SalustLab Rev 1 0x2A0230 - 0x200"
+
+[[symbols]]
+name = "RwXbox::FlushAndDrawIndexed"
+addr = 0x2a0d00
+kind = "func"
+confidence = "confirmed"
+evidence = "26 B: FlushDeferredStates then D3DDevice_DrawIndexedVertices; SalustLab Rev 1 0x2A0F00 - 0x200"
+
+[[symbols]]
+name = "XboxBuildingPipe::SetupDN_A"
+addr = 0x166bec
+kind = "func"
+confidence = "confirmed"
+evidence = "building DN pipe VS-constant setup (c15 ambient, c23 DN weights); P4 sites 0x166D0D/0x166DC8; SalustLab Rev 1 0x166C70"
+
+[[symbols]]
+name = "XboxBuildingPipe::SetupDN_B"
+addr = 0x16755c
+kind = "func"
+confidence = "confirmed"
+evidence = "second building DN pipe setup (pipe ID 0x53F20096); P4 sites 0x16767D/0x167738; SalustLab Rev 1 0x1675DF"
+
+[[symbols]]
+name = "XboxBuildingPipe::SetupShared"
+addr = 0x167c14
+kind = "func"
+confidence = "confirmed"
+evidence = "setup shared by building, vehicle and unlit pipes (4 callers); P4 site 0x167D39; SalustLab Rev 1 0x16A1E5"
+
+[[symbols]]
+name = "XboxBuildingPipe::RenderMesh"
+addr = 0x16acaa
+kind = "func"
+confidence = "confirmed"
+evidence = "building mesh helper, 5 callers; its single draw `call FlushAndDrawIndexed` at 0x16AEB3 is the P6b hook; SalustLab Rev 1 0x16AD9A"
+
+[[symbols]]
+name = "CMenuManager::SetBrightness"
+addr = 0x27446f
+kind = "func"
+confidence = "probable"
+evidence = "builds the gamma ramp exp = 1 - 0.7*b + 0.2 and calls D3DDevice_SetGammaRamp; SalustLab 'SetBrightness' Rev 1 0x274662; P5 operand at 0x27449F"
+
+[[symbols]]
+name = "CPlantMgr::Initialise"
+addr = 0x16d149
+kind = "func"
+confidence = "confirmed"
+evidence = "sole reference to models\\grass\\plant1.txd; SalustLab Rev 1 0x16D239 - 0xF0"
+
+[[symbols]]
+name = "CTimeCycle::Initialise_PostFxAlpha1x2"
+addr = 0x1571eb
+kind = "label"
+confidence = "confirmed"
+evidence = "FADD ST0,ST0 inside CTimeCycle::Initialise: doubles the timecyc PostFX alpha 1 at load; SalustLab Rev 1 0x1572A4 - 0xB9"
+
+[[symbols]]
+name = "CTimeCycle::Initialise_PostFxAlpha2x2"
+addr = 0x1571fb
+kind = "label"
+confidence = "confirmed"
+evidence = "FADD ST0,ST0 inside CTimeCycle::Initialise: doubles the timecyc PostFX alpha 2 at load; SalustLab Rev 1 0x1572B4 - 0xB9"
+
+[[symbols]]
+name = "CPostEffects::Render_CallColourFilter"
+addr = 0x24c826
+kind = "label"
+confidence = "confirmed"
+evidence = "only call site of ColourFilter (SalustLab Rev 1 0x24CAF5 - 0x2CF)"
+
+[[symbols]]
+name = "CPostEffects::Render_CallXboxBlurPass"
+addr = 0x24c9ba
+kind = "label"
+confidence = "confirmed"
+evidence = "only call site of Xbox_BlurPass; P2 NOPs it"
+
+[[symbols]]
+name = "CPostEffects::Render_RadiosityGuard"
+addr = 0x24ca7b
+kind = "label"
+confidence = "confirmed"
+evidence = "je skip when m_bRadiosity == 0; P7 inverts it"
+
+[[symbols]]
+name = "CPostEffects::Render_CallRadiosity"
+addr = 0x24caae
+kind = "label"
+confidence = "confirmed"
+evidence = "Radiosity(limit = timecyc, filterPasses 2, intensity 35, renderPasses 1); SalustLab Rev 1 0x24CD7D - 0x2CF"
+
+[[symbols]]
+name = "CPostEffects::Render_CallRadiosityDarkness"
+addr = 0x24c863
+kind = "label"
+confidence = "confirmed"
+evidence = "darkness filter: Radiosity(45, 0, 255, 2); SalustLab Rev 1 0x24CB32 - 0x2CF"
+
+[[symbols]]
+name = "CPostEffects::m_bRadiosity"
+addr = 0x5f48dc
+kind = "data"
+confidence = "confirmed"
+evidence = "BSS byte set by ReadIniFile from pe_bRadiosity (setnz; mov [0x5F48DC], al); read by the Render guard"
+
+[[symbols]]
+name = "CPostEffects::pe_leftx"
+addr = 0x3ce5c8
+kind = "data"
+confidence = "confirmed"
+evidence = "int, .data default 8; ReadIniFile store at 0x157FAA (stock ini writes 16); P2 blur offset"
+
+[[symbols]]
+name = "CPostEffects::pe_rightx"
+addr = 0x3ce5cc
+kind = "data"
+confidence = "confirmed"
+evidence = "int, default 8; store at 0x157FCB"
+
+[[symbols]]
+name = "CPostEffects::pe_topy"
+addr = 0x3ce5d0
+kind = "data"
+confidence = "confirmed"
+evidence = "int, default 8; store at 0x157FE9"
+
+[[symbols]]
+name = "CPostEffects::pe_bottomy"
+addr = 0x3ce5d4
+kind = "data"
+confidence = "confirmed"
+evidence = "int, default 8; store at 0x158007"
+
+[[symbols]]
+name = "CPostEffects::Xbox_BlurEnable"
+addr = 0x3ce56d
+kind = "data"
+confidence = "confirmed"
+evidence = "byte, default 1; SalustLab P1 sets it to 0 (Rev 1 0x3CE7AD - 0x240)"
+
+[[symbols]]
+name = "CPostEffects::Xbox_BlurCount"
+addr = 0x3ce574
+kind = "data"
+confidence = "confirmed"
+evidence = "int, default 2 (passes of the Xbox blur lerp)"
+
+[[symbols]]
+name = "CPostEffects::Xbox_BlurAlpha"
+addr = 0x3ce578
+kind = "data"
+confidence = "confirmed"
+evidence = "int, default 60 ((1 - 60/255)^2 = 0.585 dilution of the colour filter)"
+
+[[symbols]]
+name = "CPostEffects::RadiosityUC"
+addr = 0x3ce594
+kind = "data"
+confidence = "confirmed"
+evidence = "int, default 2; read by the P3 body"
+
+[[symbols]]
+name = "CPostEffects::RadiosityVC"
+addr = 0x3ce598
+kind = "data"
+confidence = "confirmed"
+evidence = "int, default 2; read by the P3 body"
+
+[[symbols]]
+name = "CPostEffects::QuadIndices"
+addr = 0x3ce5ec
+kind = "data"
+confidence = "confirmed"
+evidence = "u16[6] = {0,1,2,0,2,3}; pushed for Im2DRenderIndexedPrimitive by P2/P3"
+
+[[symbols]]
+name = "CPostEffects::ColourFilterQuad"
+addr = 0x5c70d8
+kind = "data"
+confidence = "confirmed"
+evidence = "Im2D quad (4 verts) used by ColourFilter; P2 copies it to the stack before shifting UVs (Rev 1 0x5C7318 - 0x240)"
+
+[[symbols]]
+name = "CPostEffects::pRasterFrontBuffer"
+addr = 0x5f48e8
+kind = "data"
+confidence = "confirmed"
+evidence = "RwRaster* fb copy C (1024x512 swizzled); Rev 1 0x5F4B28 - 0x240"
+
+[[symbols]]
+name = "CPostEffects::Xbox_pRasterBackBuffer"
+addr = 0x5f48ec
+kind = "data"
+confidence = "confirmed"
+evidence = "RwRaster* backbuffer BB (linear); Rev 1 0x5F4B2C - 0x240"
+
+[[symbols]]
+name = "CPostEffects::Xbox_pCamera"
+addr = 0x5f48f0
+kind = "data"
+confidence = "confirmed"
+evidence = "RwCamera* postfx camera (raster = pRasterFrontBuffer); Rev 1 0x5F4B30 - 0x240"
+
+[[symbols]]
+name = "Scene.m_pRwCamera"
+addr = 0x5b82e8
+kind = "data"
+confidence = "probable"
+evidence = "RwCamera* scene camera ended by Xbox_CopyBackbuffer (Rev 1 0x5B8528 - 0x240)"
+
+[[symbols]]
+name = "RsGlobal.maximumWidth"
+addr = 0x5b82f0
+kind = "data"
+confidence = "probable"
+evidence = "screen width, live 640 (SalustLab Rev 1 0x5B8530 - 0x240); Phase 2 resolution hook"
+
+[[symbols]]
+name = "RsGlobal.maximumHeight"
+addr = 0x5b82f4
+kind = "data"
+confidence = "probable"
+evidence = "screen height, live 480 (SalustLab Rev 1 0x5B8534 - 0x240)"
+
+[[symbols]]
+name = "pAmbient"
+addr = 0x5f49bc
+kind = "data"
+confidence = "confirmed"
+evidence = "RpLight* ambient light; P4 clamps its colour floats (+0x18..+0x24) to <= 1 into c15"
+
+[[symbols]]
+name = "XboxBuildingPipe::DNBalance_A"
+addr = 0x3c98d0
+kind = "data"
+confidence = "confirmed"
+evidence = "float b (day/night balance) read for c23 in SetupDN_A at 0x166DC8; Rev 1 0x3C9B10 - 0x240"
+
+[[symbols]]
+name = "XboxBuildingPipe::DNBalance_B"
+addr = 0x3c9b64
+kind = "data"
+confidence = "confirmed"
+evidence = "float b read for c23 in SetupDN_B at 0x167738; also the grass lighting balance; Rev 1 0x3C9DA4 - 0x240"
+
+[[symbols]]
+name = "XboxBuildingPipe::BuildingVS_Shared0"
+addr = 0x5f26f4
+kind = "data"
+confidence = "confirmed"
+evidence = "building VS handle that reaches SetupShared (P4 gate); Rev 1 0x5F2934 - 0x240"
+
+[[symbols]]
+name = "XboxBuildingPipe::BuildingVS_Shared1"
+addr = 0x5f2700
+kind = "data"
+confidence = "confirmed"
+evidence = "building VS handle that reaches SetupShared (P4 gate); Rev 1 0x5F2940 - 0x240"
+
+[[symbols]]
+name = "RwXbox::CurrentVertexShader"
+addr = 0x3d4510
+kind = "data"
+confidence = "confirmed"
+evidence = "RW's current VS handle, compared against the building VS handles by P4 (Rev 1 0x3D4750 - 0x240)"
+
+[[symbols]]
+name = "RwEngineInstance.dOpenDevice.fpRenderStateSet"
+addr = 0x75dc40
+kind = "data"
+confidence = "probable"
+evidence = "called as RwRenderStateSet by P2/P3/P6b (Rev 1 0x75DE80 - 0x240)"
+
+[[symbols]]
+name = "RwEngineInstance.dOpenDevice.fpRenderStateGet"
+addr = 0x75dc44
+kind = "data"
+confidence = "probable"
+evidence = "called as RwRenderStateGet by P6b (Rev 1 0x75DE84 - 0x240)"
+
+[[symbols]]
+name = "RwEngineInstance.dOpenDevice.fpIm2DRenderIndexedPrimitive"
+addr = 0x75dc54
+kind = "data"
+confidence = "probable"
+evidence = "Set + 0x14 in the RwDevice table; called with the quad + QuadIndices by P2/P3"
+
+[[symbols]]
+name = "D3D_g_DeferredTextureState_Stage0_COLOROP"
+addr = 0x36b9f8
+kind = "label"
+confidence = "confirmed"
+evidence = "D3D_g_DeferredTextureState (0x36B9C8, XbSymbolDatabase) + 12*4; P2/P3 set MODULATE2X here"
+
+[[symbols]]
+name = "D3D__DirtyFlags"
+addr = 0x36e080
+kind = "data"
+confidence = "probable"
+evidence = "OR'd with 0x800 after the deferred COLOROP write (SalustLab Rev 1 0x36E280 - 0x200)"
+
+[[symbols]]
+name = "D3D_g_RenderState_ALPHABLENDENABLE"
+addr = 0x36e174
+kind = "label"
+confidence = "probable"
+evidence = "D3D_g_RenderState (0x36E088) + 0xEC; P6b reads it after the flush (SalustLab Rev 1 0x36E374)"
+
+[[symbols]]
+name = "D3D_g_RenderState_ALPHATESTENABLE"
+addr = 0x36e178
+kind = "label"
+confidence = "probable"
+evidence = "D3D_g_RenderState (0x36E088) + 0xF0; P6b reads it after the flush (SalustLab Rev 1 0x36E378)"
+
+[[symbols]]
+name = "Const_0_2f_pooled"
+addr = 0x3907fc
+kind = "data"
+confidence = "confirmed"
+evidence = "pooled float 0.2, shared by about 335 code sites; never edit it; SetBrightness reads it as C"
+
+[[symbols]]
+name = "Const_0_35f_pooled"
+addr = 0x390a1c
+kind = "data"
+confidence = "confirmed"
+evidence = "pooled float 0.35; P5 repoints SetBrightness's C operand here"
+
+# ---------------------------------------------------------------------------
+# Phase 1.2 symbols (2026-12-07): the script command handler table. 27 .text pointers at 0x3D1D40, the same
+# count as GTA SA's CRunningScript::ProcessCommandsXToY groups (100 commands each, 0..2699). Each handler is
+# one big switch. Group order is inferred from table position.
+# ---------------------------------------------------------------------------
+
+[[symbols]]
+name = "CRunningScript::CommandHandlerTable"
+addr = 0x3d1d40
+kind = "data"
+confidence = "probable"
+evidence = "27 consecutive .text pointers in .data, each a switch-based handler; next word is not a code pointer"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands0To99"
+addr = 0x5b555
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[0]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands100To199"
+addr = 0x5bd14
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[1]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands200To299"
+addr = 0x5cba2
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[2]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands300To399"
+addr = 0x6bac3
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[3]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands400To499"
+addr = 0x6c8f0
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[4]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands500To599"
+addr = 0x6d36e
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[5]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands600To699"
+addr = 0x6e0b5
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[6]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands700To799"
+addr = 0x6e633
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[7]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands800To899"
+addr = 0x6f894
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[8]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands900To999"
+addr = 0x71466
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[9]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands1000To1099"
+addr = 0x75888
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[10]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands1100To1199"
+addr = 0x76483
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[11]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands1200To1299"
+addr = 0x77321
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[12]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands1300To1399"
+addr = 0x787a8
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[13]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands1400To1499"
+addr = 0x799a4
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[14]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands1500To1599"
+addr = 0x7b519
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[15]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands1600To1699"
+addr = 0x7dc92
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[16]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands1700To1799"
+addr = 0x7f7c0
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[17]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands1800To1899"
+addr = 0x5e1f4
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[18]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands1900To1999"
+addr = 0x5fc5b
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[19]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands2000To2099"
+addr = 0x62335
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[20]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands2100To2199"
+addr = 0x64043
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[21]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands2200To2299"
+addr = 0x656fc
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[22]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands2300To2399"
+addr = 0x66c94
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[23]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands2400To2499"
+addr = 0x68396
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[24]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands2500To2599"
+addr = 0x69d20
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[25]"
+
+[[symbols]]
+name = "CRunningScript::ProcessCommands2600To2699"
+addr = 0x6b2da
+kind = "func"
+confidence = "probable"
+evidence = "CommandHandlerTable[26]"
+
+# ---------------------------------------------------------------------------
+# Phase 1.3 symbols (2026-12-07): D3D8LTCG anchors for the NV2A pushbuffer path (XbSymbolDatabase, XDK 5849).
+# ---------------------------------------------------------------------------
+
+[[symbols]]
+name = "D3D::g_pDevice"
+addr = 0x36e078
+kind = "data"
+confidence = "confirmed"
+evidence = "XbSymbolDatabase D3D8__D3D_g_pDevice; device struct: +0x2C newest fence, +0x30 -> GPU semaphore"
+
+[[symbols]]
+name = "D3D8LTCG::D3D_BlockOnTime"
+addr = 0x35d4a0
+kind = "func"
+confidence = "confirmed"
+evidence = "XbSymbolDatabase; stdcall (Time, Flags), ret 8; replaced in Phase 1.3"
+
+[[symbols]]
+name = "D3D8LTCG::D3D_SetFence"
+addr = 0x35d1b0
+kind = "func"
+confidence = "confirmed"
+evidence = "XbSymbolDatabase; stdcall (Flags), ret 4; BlockOnTime calls SetFence(0) when waiting on the newest fence"
+
+[[symbols]]
+name = "D3D8LTCG::D3D_MakeRequestedSpace"
+addr = 0x35d610
+kind = "func"
+confidence = "confirmed"
+evidence = "XbSymbolDatabase (D3D_MakeRequestedSpace_4__LTCG_eax_RequestedSpace); caller of BlockOnTime"
+
+[[symbols]]
+name = "D3D8LTCG::CDevice_KickOff"
+addr = 0x35d7b0
+kind = "func"
+confidence = "confirmed"
+evidence = "XbSymbolDatabase (CDevice_KickOff_0__LTCG_edx1): LTCG, device in EDX"
+
+[[symbols]]
+name = "D3D8LTCG::D3DDevice_Swap"
+addr = 0x3694a0
+kind = "func"
+confidence = "confirmed"
+evidence = "XbSymbolDatabase; stdcall (Flags), ret 4"
+
+[[symbols]]
+name = "D3D8LTCG::Direct3D_CreateDevice"
+addr = 0x35fc60
+kind = "func"
+confidence = "confirmed"
+evidence = "XbSymbolDatabase; resolves the Phase 0.2 open item (reached through a pointer)"
+
+[[symbols]]
+name = "D3D8LTCG::D3DDevice_BlockUntilVerticalBlank"
+addr = 0x35f230
+kind = "func"
+confidence = "confirmed"
+evidence = "XbSymbolDatabase; waits on the vblank event"
+
+[[symbols]]
+name = "XAPILIB::XGetGameRegion"
+addr = 0x27853a
+kind = "func"
+confidence = "confirmed"
+evidence = "Ghidra FID name; returns ExQueryNonVolatileSetting(0x104); main (0x2738F0) returns unless it is 1 (NA)"
+
+[[symbols]]
+name = "GameMain"
+addr = 0x2738f0
+kind = "func"
+confidence = "confirmed"
+evidence = "the title's main(): called as main(0,0,0) by XAPI's startup at 0x278AA1, which then calls XapiBootToDash(1,1,0); named GameMain so the C symbol does not clash with the host main()"
+
+[[symbols]]
+name = "XboxPlayMovie"
+addr = 0x2737da
+kind = "func"
+confidence = "probable"
+evidence = "cdecl (path, bool *skipped): XMVDecoder_CreateDecoderForFile, playback thread, polls XboxPad every 16 ms and sets *skipped on a press; called by GameMain for logos.xmv / intro.xmv"
+
+[[symbols]]
+name = "psCameraShowRaster"
+addr = 0x273678
+kind = "func"
+confidence = "probable"
+evidence = "Xbox skeleton's present: while gGameState is 7 it spins until the vblank counter 0x5F2534 is 2 past 0x5F4A28 (the 30 fps cap), then calls RwCameraShowRaster(cam, 0, 1) and saves the counter; hot spin in a perf profile in game; wrapped by src/gta_framerate.c (GTASA_FPS)"
+
+[[symbols]]
+name = "RwCameraShowRaster"
+addr = 0x297860
+kind = "func"
+confidence = "probable"
+evidence = "called by psCameraShowRaster with (camera, NULL, flags 1); reaches the Xbox driver's show raster 0x2A3780, which sets the presentation interval (ONE with the vsync flag, IMMEDIATE 0x80000000 without) and calls D3DDevice_Swap"
+
+[[symbols]]
+name = "gGameState"
+addr = 0x5ece48
+kind = "data"
+confidence = "probable"
+evidence = "main-loop state written only by GameMain (5, 6, increments) and 0x273609; the Xbox enum differs from PC's: 7 in game (psCameraShowRaster limits the frame rate only then)"
+
+[[symbols]]
+name = "gVBlankCounter"
+addr = 0x5f2534
+kind = "data"
+confidence = "probable"
+evidence = "written only by code outside any Ghidra function (the game's vblank callback); psCameraShowRaster waits on it"
+
+[[symbols]]
+name = "gLastPresentVBlank"
+addr = 0x5f4a28
+kind = "data"
+confidence = "probable"
+evidence = "psCameraShowRaster saves gVBlankCounter here after each present and waits for it to be 2 past"
+
+[[symbols]]
+name = "CTimer::ms_fTimeStep"
+addr = 0x56b764
+kind = "data"
+confidence = "confirmed"
+evidence = "UpdateVariables stores the clamped step (1e-5..3.0) here and the old one at 0x56B75C; 5/3 at 30 fps"
+
+[[symbols]]
+name = "CTaskSimpleSwim::ProcessSwimmingResistance"
+addr = 0x1e32c8
+kind = "func"
+confidence = "confirmed"
+evidence = "swim-state switch on [task+0xA] (5 = back to surface, ApplyMoveForce of step * mass * 0.0024), target from m_vecAnimMovingShiftLocal (+0x4D8), pow(base, step) blend; Phase 3.2 hooks"
+
+[[symbols]]
+name = "CTaskSimpleSwim::ProcessEffects"
+addr = 0x1e3aa1
+kind = "func"
+confidence = "probable"
+evidence = "the only user of \"water_swim\" (four bone splashes) and caller of the \"water_ripples\" helper 0x1E3A40"
+
+[[symbols]]
+name = "cBuoyancy::CalcBuoyancyForce"
+addr = 0x21255c
+kind = "func"
+confidence = "confirmed"
+evidence = "returns 0 unless m_bInWater (+0x98); lift z = +0xBC * +0x6C * max(step, 0.7), cut when mass * move speed z > 4 * lift; Phase 3.2 hook"
+
+[[symbols]]
+name = "mod_Buoyancy"
+addr = 0x70cce8
+kind = "data"
+confidence = "probable"
+evidence = "passed as this to the buoyancy call at the top of CVehicle::ProcessBoatControl"
+
+[[symbols]]
+name = "CHandlingDataMgr::Initialise"
+addr = 0x155da5
+kind = "func"
+confidence = "confirmed"
+evidence = "LoadHandlingData (HANDLING.CFG) then +0..+0x10 = 0.1, 0.9, 1.0, 0.8, 0.98"
+
+[[symbols]]
+name = "mod_HandlingManager"
+addr = 0x70cdd0
+kind = "data"
+confidence = "confirmed"
+evidence = "this of CHandlingDataMgr::Initialise (0x154149 passes it in esi); fWheelFriction at +4 (0x70CDD4)"
+
+[[symbols]]
+name = "CVehicle::ProcessWheel"
+addr = 0x222d99
+kind = "func"
+confidence = "confirmed"
+evidence = "the two reads of fWheelFriction 0x70CDD4 / mass (and model 0x1B9 RC Bandit's * 0.1), as re3's ProcessWheel; Phase 3.2 hooks"
+
+[[symbols]]
+name = "CVehicle::ProcessBikeWheel"
+addr = 0x2234be
+kind = "func"
+confidence = "confirmed"
+evidence = "the three reads of fWheelFriction 0x70CDD4, as ProcessWheel; Phase 3.2 hooks"
+
+[[symbols]]
+name = "CDoor::Process"
+addr = 0x2114d7
+kind = "func"
+confidence = "confirmed"
+evidence = "the only user of 0.92, 0.97 and 0.98 together; swing speed +0x14, angle +0xC; flag 0x40 doors damp by pow(base, step); Phase 3.2 hooks"
+
+[[symbols]]
+name = "CHeli::ProcessFlyingCarStuff"
+addr = 0x21475e
+kind = "func"
+confidence = "probable"
+evidence = "outside any Ghidra function; m_fHeliRotorSpeed (+0x84C) += 0.001 (0.003 for models 0x1D1, 0x1F5) while below 0.22, -= step * c when stopping; Phase 3.2 hook"
+
+[[symbols]]
+name = "CVehicle::FlyingControl"
+addr = 0x22540d
+kind = "func"
+confidence = "probable"
+evidence = "autogyro rotor: m_fHeliRotorSpeed (+0x84C) -= pusher * c * step, *= pow(c, step), clamp 0.08..0.4, as PC"
+
+[[symbols]]
+name = "CVehicle::ProcessBoatControl"
+addr = 0x2288d6
+kind = "func"
+confidence = "probable"
+evidence = "calls cBuoyancy (mod_Buoyancy 0x70CCE8) first, then ApplyBoatWaterResistance 0x229B4C"
+
+[[symbols]]
+name = "CVehicle::ApplyBoatWaterResistance"
+addr = 0x229b4c
+kind = "func"
+confidence = "confirmed"
+evidence = "suspension force level * depth^2 * mass * 0.001, * 30 for model 0x1CC (Skimmer), * (v.fwd^2 + 0.05); Phase 3.2 hook"
+
+[[symbols]]
+name = "CAutomobile::ProcessCarWheelPair"
+addr = 0x20150c
+kind = "func"
+confidence = "confirmed"
+evidence = "the only user of -0.002: burnout turn force -0.002 * turn mass * min(3000 / turn mass, 1) * steer (+0x494); brake 20000 with the handbrake; Phase 3.2 hook"
+
+[[symbols]]
+name = "CTaskSimpleUseGun::ControlGunMove"
+addr = 0x19c941
+kind = "func"
+confidence = "confirmed"
+evidence = "m_MoveCmd (+0x14, +0x18) follows the stick by at most step * 0.07, sets +0xA; Phase 3.2 hook"
+
+[[symbols]]
+name = "CVehicle::ProcessSirenAndHorn"
+addr = 0x22ee21
+kind = "func"
+confidence = "confirmed"
+evidence = "pad 0's horn history (0x6C5EE1, index 0x6C5EE6) % 5: release within 3 frames toggles the siren (bit 7 of +0x42D), hold 3 frames sets m_HornCounter (+0x514); wrapped in Phase 3.2"
+
+[[symbols]]
+name = "CPad::Pads"
+addr = 0x6c5e70
+kind = "data"
+confidence = "probable"
+evidence = "ProcessSirenAndHorn calls GetHorn on it; bHornHistory at +0x71, iCurrHornHistory at +0x76 (PC +0x111/+0x116: the Xbox CPad has no PC key and mouse states)"
+
+[[symbols]]
+name = "CRunningScript::Init"
+addr = 0x5a6fd
+kind = "func"
+confidence = "confirmed"
+evidence = "copies \"noname\" to +8 (m_szName), zeroes m_pNext +0, m_pPrev +4, +0x10, +0x14"
+
+[[symbols]]
+name = "CTheScripts::StartNewScript"
+addr = 0x5b03a
+kind = "func"
+confidence = "confirmed"
+evidence = "takes the head of pIdleScripts 0x5229C8, Init, sets IP +0x14, adds it to pActiveScripts 0x5229CC"
+
+[[symbols]]
+name = "CTheScripts::pActiveScripts"
+addr = 0x5229cc
+kind = "data"
+confidence = "confirmed"
+evidence = "list head StartNewScript adds to; GTASA_FPS_AUTO reads the names"
+
+[[symbols]]
+name = "CTheScripts::pIdleScripts"
+addr = 0x5229c8
+kind = "data"
+confidence = "confirmed"
+evidence = "list head StartNewScript takes from; ScriptsArray follows at 0x5229D0, stride 0xE0"
+
+[[symbols]]
+name = "CTaskSimpleClimb::ProcessPed"
+addr = 0x1d80f5
+kind = "func"
+confidence = "probable"
+evidence = "moves the ped to the grip point: squared distance >= 0.1 -> distance * 0.25 / step bounded to 0.2, else distance / step unbounded; get-to-pos counter step * 0.02 * 1000 ms against 1000 and 500; Phase 3.2 hook"
+
+[[symbols]]
+name = "CMenuManager::PrintMap"
+addr = 0x11a750
+kind = "func"
+confidence = "probable"
+evidence = "the frontend map: fills 0,0-640,480 in (111, 137, 170) (byte stores at 0x11A9C4), draws the radar tiles through CSprite2d (0x25C996) past the screen's edges, then black masks and the crosshair; calls the radar code at 0x246188-0x246286"
+
+[[symbols]]
+name = "CPhysical::ApplyCollision"
+addr = 0xf82df
+kind = "func"
+confidence = "probable"
+evidence = "two-body collision: the only user of 9999.0 (uproot limit), 200.0 and 20.0 together; force calls to 0xF601F, the ped-against-turnable-body branch's at 0xF91CC (force ebp-0x60); Phase 3.2 hook"
+
+[[symbols]]
+name = "CPhysical::ApplyForce"
+addr = 0xf601f
+kind = "func"
+confidence = "probable"
+evidence = "this in edx, force and point by value, bool; six calls in ApplyCollision as PC's"
+
+[[symbols]]
+name = "CPhysical::ApplyMoveForce"
+addr = 0xf5eb3
+kind = "func"
+confidence = "probable"
+evidence = "this in eax; the ped's own collision force after its z clamp and stand-on doubling (0xF918B)"
+
+[[symbols]]
+name = "CVehicle::ProcessWheelRotation"
+addr = 0x222d4b
+kind = "func"
+confidence = "confirmed"
+evidence = "state 1 -> -1.1, 3 -> 0, else -(dot(forward, speed) / radius): PC's"
+
+[[symbols]]
+name = "CAutomobile::ProcessControl"
+addr = 0x1f7ca6
+kind = "func"
+confidence = "probable"
+evidence = "STATUS_SIMPLE branch: ProcessWheelRotation with radius 0.35 added to wheel rotations +0x828..+0x834 (0x1F8219); Phase 3.2 hook"
+
+[[symbols]]
+name = "FxPrt_c::AddParticle"
+addr = 0x8e8e1
+kind = "func"
+confidence = "probable"
+evidence = "ret 0x20 (8 arguments), the wake and bubble calls of CTaskSimpleSwim::ProcessEffects; wrapped in Phase 3.2"
+
+[[symbols]]
+name = "FxManager_c::CreateFxSystem"
+addr = 0x8e057
+kind = "func"
+confidence = "probable"
+evidence = "this in eax (g_fxMan 0x608800), name (\"water_swim\" 0x38EA04), ret 0x10; a null result skips play; wrapped in Phase 3.2"
+
+[[symbols]]
+name = "CPlayerPed::HandlePlayerBreath"
+addr = 0x18e8f4
+kind = "func"
+confidence = "confirmed"
+evidence = "breath at player data (+0x480) +0x44 -= step * multiplier while bDrownsInWater (+0x472 bit 0x10), else damage event weapon 0x35 (drowning) of (int)(step * multiplier * 3.0) (cvttss2si at 0x18E94D); refill step * multiplier * 2 up to the lung stat; Phase 3.2 hook"
+
+[[symbols]]
+name = "CPostEffects::m_bDarknessFilter"
+addr = 0x5f48d4
+kind = "data"
+confidence = "confirmed"
+evidence = "byte; CPostEffects::Render 0x24C82B: when set (and 0x5F48C7, 0x5F48C8 clear) the darkness quad 0x24E244 and Radiosity(45, 0, 255; eax 2) at 0x24C863; SalustLab Rev 1 0x5F4B14 - 0x240; forced on with GTASA_DEBUG_DARKNESS, Phase 4"
+
+[[symbols]]
+name = "CCoronas::Render"
+addr = 0x23f74d
+kind = "func"
+confidence = "probable"
+evidence = "per corona: TheCamera.m_mViewMatrix 0x6C4C94 projection inlined (near clip 0x5C0C5C, RsGlobal width/height 0x5B82F0/F4), off-screen flag 2 at ebx-4 when x/y leave the raster ([ebp+0xC]/[ebp+8]), sprites through 0x25BB51; hooked at 0x23F8DB for the 16:9 sides (src/gta_widescreen.c)"
+
+[[symbols]]
+name = "CSprite::CalcScreenCoors"
+addr = 0x25aa5c
+kind = "func"
+confidence = "probable"
+evidence = "view matrix 0x6C4C94, near/far clip 0x5C0C5C/60, FOV 0x3CE0B8 (/70), RsGlobal width/height; one direct caller (0x271F5A), most users inline it"
+
+[[symbols]]
+name = "CSprite::ms_aVertices"
+addr = 0x5c7508
+kind = "data"
+confidence = "probable"
+evidence = "the four 28-byte Im2D vertices of the single-sprite renderers 0x25AE9A, 0x25B43D, 0x25B5CB (RenderOneXLUSprite and variants); CSprite2d uses 0x5E5D90"
+
+[[symbols]]
+name = "CSprite::RenderOneXLUSprite"
+addr = 0x25ae9a
+kind = "func"
+confidence = "probable"
+evidence = "x in xmm1, y/z/halfwidth/halfheight on the stack; cuts the quad at x 0..RsGlobal width and y 0..height corner by corner (loop 0x25AF72, u/v moved to match) before drawing ms_aVertices as a fan; the moon (0x23BAA0) and the big star (0x23BE7D) of CClouds::Render use it; widened for 3D callers at 16:9 (src/gta_widescreen.c)"
+
+[[symbols]]
+name = "CSprite::RenderBufferedOneXLUSprite"
+addr = 0x25abdc
+kind = "func"
+confidence = "probable"
+evidence = "same cut as 0x25AE9A (loop 0x25AC83, right edge in xmm2), writes into the sprite buffer at index 0x5F496C instead of drawing; the stars of CClouds::Render (0x23BD17)"
+
+[[symbols]]
+name = "CSprite::RenderOneXLUSprite_Rotate_Aspect"
+addr = 0x25b5cb
+kind = "func"
+confidence = "probable"
+evidence = "x centre at [esp+4], y in xmm7, angle at +0x2C; corner x from sin/cos times halfwidth only; drops the quad when all four corners are past one screen edge (right edge loaded at 0x25B712), no cut; CCoronas::Render draws its coronas with it (0x23FBAA)"
+
+[[symbols]]
+name = "CClouds::Render"
+addr = 0x23b7f2
+kind = "func"
+confidence = "probable"
+evidence = "the moon (texture 0x5F4814 = corona slot 2 coronamoon, only while |minutes - 220| < 220, i.e. 0:00-7:20; placed 100 south and 15 up of the camera), 11 buffered stars, a flickering big star, and 0x25B8E3 sprites; projects through TheCamera.m_mViewMatrix 0x6C4C94"
+
+[[symbols]]
+name = "C3dMarkers::Render"
+addr = 0x258c44
+kind = "func"
+confidence = "probable"
+evidence = "loops 32 markers of 0xA0 bytes from 0x73F200 (type +0x50, in use +0x52, active +0x53, colour RwRGBA +0x58, dist +0x74), 150 m limit 0x390674 unless torus (type 4), C3dMarker::Render 0x258699 (eax = marker); gta-reversed Render3dMarkers"
+
+[[symbols]]
+name = "C3dMarker::Render"
+addr = 0x258699
+kind = "func"
+confidence = "probable"
+evidence = "called per visible marker by 0x258C44 with eax = the marker; the mission cylinder (type 1, colour 255,0,0,85) draws lit with no normals (toolkit patch 0019)"
+
+[[symbols]]
+name = "C3dMarkers::m_aMarkerArray"
+addr = 0x73f200
+kind = "data"
+confidence = "probable"
+evidence = "32 x 0xA0, ends 0x740600; matrix position at +0x30; read by 0x258C44"

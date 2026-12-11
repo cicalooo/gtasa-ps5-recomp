@@ -1,0 +1,68 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] DMA walk: the PFB flush kick answered at every command
+
+The walk answered kickoffs (xbox_Nv2aAckBusyBits) every 256 words, and
+D3D's KickOff spins on the PFB flush kick (0x100410 bit 16) until it is
+answered: the title waited for the executor to get that far. In San
+Andreas that was still 13% of the main thread on Linux, a third of its
+vblank wait. The flush kick alone is now answered at every command (one
+read while the bit is down, xbox_Nv2aAckFlushKick); the other bits stay
+at every 256 words.
+---
+diff --git a/src/kernel/nv2a_pb_scan.c b/src/kernel/nv2a_pb_scan.c
+index a339477..2715c28 100644
+--- a/src/kernel/nv2a_pb_scan.c
++++ b/src/kernel/nv2a_pb_scan.c
+@@ -63,6 +63,7 @@ static int s_scan_enabled = -1;
+ /* Clears the NV2A request bits (xbox_memory_layout.c); called every 256
+  * words while executing, so kickoffs are answered mid-walk. */
+ extern void xbox_Nv2aAckBusyBits(void);
++extern void xbox_Nv2aAckFlushKick(void);
+ static uint32_t s_ack_tick;
+ 
+ /* Either switch, read once. The answer "not set" has to be cached as well as
+@@ -371,9 +372,17 @@ void nv2a_pb_scan(uint32_t put_phys)
+         }
+         at = s_get;
+ 
+-        /* Keep answering kickoffs while executing; see xbox_Nv2aAckBusyBits. */
+-        if (s_exec_enabled && (++s_ack_tick & 0xFFu) == 0)
+-            xbox_Nv2aAckBusyBits();
++        /* Keep answering kickoffs while executing; see xbox_Nv2aAckBusyBits.
++         * The flush kick alone at every command (one read): D3D's KickOff
++         * spins on it, and at every 256 words the title waited for the
++         * executor to get that far (on Linux 13% of the main thread, as much
++         * as a third of its vblank wait; gtasa-ps5-recomp). */
++        if (s_exec_enabled) {
++            if ((++s_ack_tick & 0xFFu) == 0)
++                xbox_Nv2aAckBusyBits();
++            else
++                xbox_Nv2aAckFlushKick();
++        }
+ 
+         if (s_get >= PB_RAM_BYTES) {
+             s_get = put, s_pend_left = 0;
+diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
+index e140e8d..a7f91bd 100644
+--- a/src/kernel/xbox_memory_layout.c
++++ b/src/kernel/xbox_memory_layout.c
+@@ -1479,6 +1479,19 @@ void xbox_Nv2aAckBusyBits(void)
+     nv2a_ack_busy_bits(0);
+ }
+ 
++/* The PFB flush kick only, for the walk's every command: one read when the
++ * bit is down. As the mid-walk xbox_Nv2aAckBusyBits, not held for a flip. */
++void xbox_Nv2aAckFlushKick(void)
++{
++    volatile uint32_t *r;
++
++    if (!g_nv2a_memory)
++        return;
++    r = (volatile uint32_t *)((char *)g_nv2a_memory + NV2A_ACK_PFB_FLUSH);
++    if (*r & 0x00010000u)
++        InterlockedAnd((volatile LONG *)r, (LONG)~0x00010000u);
++}
++
+ /* One word of the NV2A register file (offset from the register base), or NULL
+  * before it is mapped. The pushbuffer executor writes what the GPU would when
+  * it executes a command: PGRAPH state a title reads back, and DMA_GET. */

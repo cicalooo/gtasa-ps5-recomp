@@ -1,0 +1,31 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] seam: a transform program start past the slots is ignored
+
+SET_TRANSFORM_PROGRAM_START was stored as it came. A value of 136 or more
+(the program store's NV2A_VSH_SLOTS) made the Vulkan back end's shader
+cache read past the store (vs_cache: NV2A_VSH_SLOTS - start underflowed)
+and the executor crashed in nv2a_fnv64 or d3d8_vsh_parse. Such a start is
+now logged and ignored, and the last good one stays.
+---
+diff --git a/src/kernel/nv2a_pb_seam.c b/src/kernel/nv2a_pb_seam.c
+index 24e350f..aa86d76 100644
+--- a/src/kernel/nv2a_pb_seam.c
++++ b/src/kernel/nv2a_pb_seam.c
+@@ -224,6 +224,17 @@ static int vsh_method(uint32_t method, uint32_t param)
+         s_vsh.prog_loads++;
+         return 1;
+     case NV097_SET_TRANSFORM_PROGRAM_START_M:
++        /* The program store has NV2A_VSH_SLOTS slots: a start past them is
++         * not a program (the shader cache would read past the store), and
++         * the last good start stays. */
++        if (param >= NV2A_VSH_SLOTS) {
++            static unsigned bad;
++            if (++bad <= 10 || bad % 1000 == 0)
++                fprintf(stderr, "[SEAM] SET_TRANSFORM_PROGRAM_START 0x%08X past the %d"
++                                " slots (load %u, %u starts so far): ignored (%u)\n",
++                        param, NV2A_VSH_SLOTS, s_vsh.load, s_vsh.prog_starts, bad);
++            return 1;
++        }
+         s_vsh.start = param;
+         s_vsh.prog_starts++;
+         return 1;

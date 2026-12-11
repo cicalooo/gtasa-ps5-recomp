@@ -1,0 +1,37 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] kernel: a delete disposition on a directory removes it
+
+NtSetInformationFile(FileDispositionInformation) on POSIX hosts unlinked the
+handle's path, which fails for a directory, so the directory stayed.
+XDeleteSaveGame deletes a save's files and then its directory that way: GTA San
+Andreas creates a new save folder on every save and deletes the old one, and
+each overwritten save left an empty folder in UDATA/<title id>. An emptied
+directory is now removed with rmdir (a directory that still holds files stays,
+as NT refuses to delete one).
+
+---
+diff --git a/src/kernel/kernel_file.c b/src/kernel/kernel_file.c
+index 398ae5e..2bc0cfb 100644
+--- a/src/kernel/kernel_file.c
++++ b/src/kernel/kernel_file.c
+@@ -1625,12 +1625,18 @@ NTSTATUS __stdcall xbox_NtSetInformationFile(
+         case XboxFileDispositionInformation: {
+             PXBOX_FILE_DISPOSITION_INFORMATION info = (PXBOX_FILE_DISPOSITION_INFORMATION)FileInformation;
+             /* POSIX: unlinking an open file removes it on last close -- this
+-             * matches NT "delete on close" semantics exactly. */
++             * matches NT "delete on close" semantics exactly. A directory
++             * cannot be unlinked: it is removed with rmdir, which takes it
++             * only once empty, as NT deletes one. XDeleteSaveGame deletes a
++             * save's files and then its directory this way; before this the
++             * directory stayed, and every overwritten save left an empty
++             * folder in UDATA (gtasa-ps5-recomp). */
+             if (info->DeleteFile) {
+                 const char* p = w32_handle_path(FileHandle);
+                 if (p) {
+                     xbox_log(XBOX_LOG_INFO, XBOX_LOG_FILE, "delete %s", p);
+-                    unlink(p);
++                    if (unlink(p) != 0 && (errno == EISDIR || errno == EPERM))
++                        rmdir(p);
+                 }
+             }
+             IoStatusBlock->Status = STATUS_SUCCESS;

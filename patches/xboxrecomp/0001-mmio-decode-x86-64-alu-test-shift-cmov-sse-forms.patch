@@ -1,0 +1,1084 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] mmio_decode_x86_64: decode the ALU, TEST, shift, CMOVcc/SETcc and SSE forms compilers emit
+
+The POSIX x86-64 decoder only understood MOV-family instructions. GCC and
+Clang fold a volatile device read into the instruction that uses it
+(`and edx, [mem]`, `test dword [mem], imm32`) and a volatile read-modify-write
+into one memory-destination instruction (`or dword [mem], 4`), so XAPI's USB
+(OHCI) and DirectSound's APU register access faulted on Linux as soon as the
+lifted code was built with optimisation.
+
+Adds those forms with CF PF AF ZF SF OF computed as the CPU does, and
+tests/mmio_decode_x86_64, which runs each form on plain memory and on a
+trapped page and requires identical registers, flags, memory and device
+access counts.
+
+---
+diff --git a/src/platform/mmio_decode_x86_64.h b/src/platform/mmio_decode_x86_64.h
+index 1f9836e..fb2254a 100644
+--- a/src/platform/mmio_decode_x86_64.h
++++ b/src/platform/mmio_decode_x86_64.h
+@@ -15,11 +15,29 @@
+  * decoded with its disp32, so its length is right too.
+  *
+  * Covered forms: MOV 88/89 8A/8B, MOV moffs A0-A3, MOVZX 0F B6/B7, MOVSX
+- * 0F BE/BF, MOV r/m,imm C6/C7, MOVD/MOVQ 0F 6E/7E between XMM and r/m, and
+- * MOVUPS/MOVAPS 0F 10/11 (four dword accesses). Anything else returns 0 and
+- * logs the faulting RIP plus the first eight opcode bytes once per unique
+- * opcode -- stepping an instruction that was not understood corrupts the
+- * guest silently, which is far worse than a fault naming the opcode.
++ * 0F BE/BF, MOVSXD 63, MOV r/m,imm C6/C7, MOVD/MOVQ 0F 6E/7E and 66 0F D6
++ * between XMM and r/m, MOVSS/MOVSD F3/F2 0F 10/11, and the 16-byte moves
++ * MOVUPS/MOVUPD 0F 10/11, MOVAPS/MOVAPD 0F 28/29 and MOVDQA/MOVDQU 66/F3 0F
++ * 6F/7F (four dword accesses).
++ *
++ * C compilers fold a volatile load into the instruction that uses it, and a
++ * volatile read-modify-write into one memory-destination instruction, so a
++ * device register is read by more than MOV: `test [reg], imm` in a poll loop,
++ * `and edx, [reg]`, `or [reg], 4`. Also covered, with CF PF AF ZF SF OF as
++ * the CPU sets them (the flags are what the next Jcc reads):
++ *   ALU r,r/m and r/m,r for ADD OR ADC SBB AND SUB XOR CMP (00-3B), group 1
++ *   with an immediate (80/81/83), TEST (84/85, F6/F7 /0 /1), NOT and NEG
++ *   (F6/F7 /2 /3), INC and DEC (FE/FF /0 /1), XCHG (86/87), SHL/SAL SHR SAR
++ *   (C0/C1 D0/D1 D2/D3 /4-/7), IMUL r,r/m[,imm] (0F AF, 69, 6B), CMOVcc
++ *   (0F 40-4F) and SETcc (0F 90-9F).
++ * A memory-destination form reads the device once and writes it once; CMP and
++ * TEST only read. Flags the architecture leaves undefined are left as they
++ * were, except AF after AND/OR/XOR/TEST, which is cleared.
++ *
++ * Anything else returns 0 and logs the faulting RIP plus the first eight
++ * opcode bytes once per unique opcode -- stepping an instruction that was not
++ * understood corrupts the guest silently, which is far worse than a fault
++ * naming the opcode.
+  */
+ #ifndef MMIO_DECODE_X86_64_H
+ #define MMIO_DECODE_X86_64_H
+@@ -203,6 +221,194 @@ static inline uint64_t mmio_x86_imm(const uint8_t *p, int size, int *len)
+                                       | ((uint32_t)p[3] << 24));
+ }
+ 
++/* EFLAGS bits the arithmetic forms define. */
++#define MMIO_X86_CF    0x0001u
++#define MMIO_X86_PF    0x0004u
++#define MMIO_X86_AF    0x0010u
++#define MMIO_X86_ZF    0x0040u
++#define MMIO_X86_SF    0x0080u
++#define MMIO_X86_OF    0x0800u
++#define MMIO_X86_ARITH (MMIO_X86_CF | MMIO_X86_PF | MMIO_X86_AF \
++                        | MMIO_X86_ZF | MMIO_X86_SF | MMIO_X86_OF)
++
++/* The ModRM reg field of 00-3B and group 1: the ALU operation. */
++enum {
++    MMIO_X86_ADD, MMIO_X86_OR,  MMIO_X86_ADC, MMIO_X86_SBB,
++    MMIO_X86_AND, MMIO_X86_SUB, MMIO_X86_XOR, MMIO_X86_CMP
++};
++
++static inline uint64_t mmio_x86_flags(mmio_ctx_t *uc)
++{
++    return (uint64_t)uc->uc_mcontext.gregs[REG_EFL];
++}
++
++/* Replace the bits of `mask` in EFLAGS with those of f; the rest stay. */
++static inline void mmio_x86_set_flags(mmio_ctx_t *uc, uint64_t mask, uint64_t f)
++{
++    uint64_t e = mmio_x86_flags(uc);
++
++    uc->uc_mcontext.gregs[REG_EFL] = (greg_t)((e & ~mask) | (f & mask));
++}
++
++/* SF, ZF and PF of a result at an operand width. PF is the parity of the low
++ * byte only, set when it has an even number of ones. */
++static inline uint64_t mmio_x86_szp(uint64_t r, int size)
++{
++    uint64_t f = 0;
++
++    r &= mmio_x86_size_mask(size);
++    if (r == 0)
++        f |= MMIO_X86_ZF;
++    if ((r >> (size * 8 - 1)) & 1)
++        f |= MMIO_X86_SF;
++    if (!__builtin_parity((unsigned)(r & 0xFF)))
++        f |= MMIO_X86_PF;
++    return f;
++}
++
++/* a op b at an operand width, flags as the CPU sets them. ADC and SBB take
++ * their carry from EFLAGS. The carry and borrow out of the top bit come from
++ * the per-bit carry vector, so one expression serves every width, 64-bit
++ * included, without a wider type. */
++static inline uint64_t mmio_x86_alu(mmio_ctx_t *uc, int op, uint64_t a,
++                                    uint64_t b, int size)
++{
++    const uint64_t m = mmio_x86_size_mask(size);
++    const int top = size * 8 - 1;
++    uint64_t cin = 0, r, f = 0;
++
++    a &= m;
++    b &= m;
++    switch (op) {
++    case MMIO_X86_ADC:
++        cin = mmio_x86_flags(uc) & MMIO_X86_CF;
++        /* fall through */
++    case MMIO_X86_ADD:
++        r = (a + b + cin) & m;
++        if ((((a & b) | ((a ^ b) & ~r)) >> top) & 1)
++            f |= MMIO_X86_CF;
++        if ((((a ^ r) & (b ^ r)) >> top) & 1)
++            f |= MMIO_X86_OF;
++        if ((a ^ b ^ r) & 0x10)
++            f |= MMIO_X86_AF;
++        break;
++    case MMIO_X86_SBB:
++        cin = mmio_x86_flags(uc) & MMIO_X86_CF;
++        /* fall through */
++    case MMIO_X86_SUB:
++    case MMIO_X86_CMP:
++        r = (a - b - cin) & m;
++        if ((((~a & b) | (~(a ^ b) & r)) >> top) & 1)
++            f |= MMIO_X86_CF;
++        if ((((a ^ b) & (a ^ r)) >> top) & 1)
++            f |= MMIO_X86_OF;
++        if ((a ^ b ^ r) & 0x10)
++            f |= MMIO_X86_AF;
++        break;
++    case MMIO_X86_OR:
++        r = a | b;
++        break;
++    case MMIO_X86_XOR:
++        r = a ^ b;
++        break;
++    default:                                    /* AND, TEST */
++        r = a & b;
++        break;
++    }
++    mmio_x86_set_flags(uc, MMIO_X86_ARITH, f | mmio_x86_szp(r, size));
++    return r;
++}
++
++/* INC and DEC: ADD/SUB 1 that leave CF alone. */
++static inline uint64_t mmio_x86_incdec(mmio_ctx_t *uc, int dec, uint64_t a,
++                                       int size)
++{
++    uint64_t cf = mmio_x86_flags(uc) & MMIO_X86_CF;
++    uint64_t r = mmio_x86_alu(uc, dec ? MMIO_X86_SUB : MMIO_X86_ADD, a, 1, size);
++
++    mmio_x86_set_flags(uc, MMIO_X86_CF, cf);
++    return r;
++}
++
++/* SHL/SAL (/4, /6), SHR (/5), SAR (/7). The count is masked as the CPU does
++ * (5 bits, 6 for a 64-bit operand); a zero count changes no flag. CF is the
++ * last bit shifted out, OF is set only for a count of 1 (above that it is
++ * undefined and left alone), AF is undefined and left alone. */
++static inline uint64_t mmio_x86_shift(mmio_ctx_t *uc, int op, uint64_t a,
++                                      unsigned count, int size)
++{
++    const int bits = size * 8;
++    const uint64_t m = mmio_x86_size_mask(size);
++    uint64_t r, cf, of, f, mask;
++    int64_t sa;
++
++    a &= m;
++    count &= size == 8 ? 63u : 31u;
++    if (count == 0)
++        return a;
++    switch (op) {
++    case 5:                                     /* SHR */
++        r  = a >> count;
++        cf = (a >> (count - 1)) & 1;
++        of = (a >> (bits - 1)) & 1;
++        break;
++    case 7:                                     /* SAR */
++        sa = (int64_t)(a << (64 - bits)) >> (64 - bits);
++        r  = (uint64_t)(sa >> count) & m;
++        cf = (uint64_t)(sa >> (count - 1)) & 1;
++        of = 0;
++        break;
++    default:                                    /* SHL, SAL */
++        r  = (a << count) & m;
++        cf = (int)count <= bits ? (a >> (bits - (int)count)) & 1 : 0;
++        of = ((r >> (bits - 1)) & 1) ^ cf;
++        break;
++    }
++    f = mmio_x86_szp(r, size) | (cf ? MMIO_X86_CF : 0);
++    mask = MMIO_X86_CF | MMIO_X86_PF | MMIO_X86_ZF | MMIO_X86_SF;
++    if (count == 1) {
++        mask |= MMIO_X86_OF;
++        f |= of ? MMIO_X86_OF : 0;
++    }
++    mmio_x86_set_flags(uc, mask, f);
++    return r;
++}
++
++/* Signed multiply, truncated to the operand width. CF and OF report that the
++ * product did not fit; SF, ZF, AF and PF are undefined and left alone. */
++static inline uint64_t mmio_x86_imul(mmio_ctx_t *uc, uint64_t a, uint64_t b,
++                                     int size)
++{
++    const int sh = 64 - size * 8;
++    __int128 p = (__int128)((int64_t)(a << sh) >> sh)
++               * (__int128)((int64_t)(b << sh) >> sh);
++    uint64_t r = (uint64_t)p & mmio_x86_size_mask(size);
++    __int128 back = (__int128)((int64_t)(r << sh) >> sh);
++
++    mmio_x86_set_flags(uc, MMIO_X86_CF | MMIO_X86_OF,
++                       back != p ? MMIO_X86_CF | MMIO_X86_OF : 0);
++    return r;
++}
++
++/* The condition of Jcc/SETcc/CMOVcc number cc (the opcode's low nibble). */
++static inline int mmio_x86_cond(uint64_t f, int cc)
++{
++    int sf = (f & MMIO_X86_SF) != 0, of = (f & MMIO_X86_OF) != 0;
++    int r;
++
++    switch ((cc >> 1) & 7) {
++    case 0:  r = of; break;                                     /* O  */
++    case 1:  r = (f & MMIO_X86_CF) != 0; break;                 /* B  */
++    case 2:  r = (f & MMIO_X86_ZF) != 0; break;                 /* E  */
++    case 3:  r = (f & (MMIO_X86_CF | MMIO_X86_ZF)) != 0; break; /* BE */
++    case 4:  r = sf; break;                                     /* S  */
++    case 5:  r = (f & MMIO_X86_PF) != 0; break;                 /* P  */
++    case 6:  r = sf != of; break;                               /* L  */
++    default: r = (f & MMIO_X86_ZF) != 0 || sf != of; break;     /* LE */
++    }
++    return (cc & 1) ? !r : r;
++}
++
+ /* One-shot diagnostic: one line per unique opcode prefix, not per fault. A
+  * title can take thousands of faults on a form that is not decoded, and a
+  * line per fault both floods the log and hides the other forms. */
+@@ -286,6 +492,35 @@ static inline int mmio_emulate_x86_64(mmio_ctx_t *uc, uint32_t off, void *dev,
+     op = ip + prefix;
+     size = rex_w ? 8 : (has66 ? 2 : 4);
+ 
++    /* Two-operand ALU, 00-3B: bits 5:3 are the operation, bit 1 set makes
++     * the register the destination, bit 0 clear is the byte form. Columns
++     * 4-7 of these rows are AL/eAX immediates, segment pushes, prefixes and
++     * the 0F escape; none has a ModRM memory operand. */
++    if (op[0] < 0x40 && (op[0] & 7) < 4) {
++        int alu = op[0] >> 3;
++        uint64_t rv;
++
++        if (!(op[0] & 1))
++            size = 1;
++        mlen = mmio_x86_modrm(op + 1, rex_r, rex_b,
++                              &mod, &reg, &rm, &rip_rel);
++        if (mod == 3)
++            goto undecoded;
++        rv = mmio_x86_read_operand_reg(uc, reg, size, has_rex);
++        v = rd(dev, off, size);
++        if (op[0] & 2) {                        /* op r, r/m */
++            v = mmio_x86_alu(uc, alu, rv, v, size);
++            if (alu != MMIO_X86_CMP)
++                mmio_x86_write_operand_reg(uc, reg, v, size, has_rex);
++        } else {                                /* op r/m, r */
++            v = mmio_x86_alu(uc, alu, v, rv, size);
++            if (alu != MMIO_X86_CMP)
++                wr(dev, off, v, size);
++        }
++        MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 1 + mlen);
++        return 1;
++    }
++
+     switch (op[0]) {
+     case 0x88:                                  /* MOV r/m8, r8   (store) */
+     case 0x89: {                                /* MOV r/m, r     (store) */
+@@ -348,7 +583,214 @@ static inline int mmio_emulate_x86_64(mmio_ctx_t *uc, uint32_t off, void *dev,
+         return 1;
+     }
+ 
++    case 0x63: {                                /* MOVSXD r, r/m32 */
++        mlen = mmio_x86_modrm(op + 1, rex_r, rex_b,
++                              &mod, &reg, &rm, &rip_rel);
++        if (mod == 3)
++            goto undecoded;
++        /* Without REX.W it is a plain 16- or 32-bit load. */
++        if (rex_w)
++            v = (uint64_t)(int64_t)(int32_t)(uint32_t)rd(dev, off, 4);
++        else
++            v = rd(dev, off, size);
++        mmio_x86_write_operand_reg(uc, reg, v, size, has_rex);
++        MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 1 + mlen);
++        return 1;
++    }
++
++    case 0x69:                                  /* IMUL r, r/m, imm16/32 */
++    case 0x6B: {                                /* IMUL r, r/m, imm8 */
++        mlen = mmio_x86_modrm(op + 1, rex_r, rex_b,
++                              &mod, &reg, &rm, &rip_rel);
++        if (mod == 3)
++            goto undecoded;
++        if (op[0] == 0x6B) {
++            imm = (uint64_t)(int64_t)(int8_t)op[1 + mlen];
++            ilen = 1;
++        } else {
++            imm = mmio_x86_imm(op + 1 + mlen, size, &ilen);
++        }
++        v = mmio_x86_imul(uc, rd(dev, off, size), imm, size);
++        mmio_x86_write_operand_reg(uc, reg, v, size, has_rex);
++        MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 1 + mlen + ilen);
++        return 1;
++    }
++
++    case 0x80:                                  /* group 1 r/m8, imm8 */
++    case 0x81:                                  /* group 1 r/m, imm16/32 */
++    case 0x83: {                                /* group 1 r/m, imm8 (sx) */
++        int alu;
++
++        if (op[0] == 0x80)
++            size = 1;
++        mlen = mmio_x86_modrm(op + 1, rex_r, rex_b,
++                              &mod, &reg, &rm, &rip_rel);
++        if (mod == 3)
++            goto undecoded;
++        alu = reg & 7;                          /* REX.R does not extend /digit */
++        if (op[0] == 0x83) {
++            imm = (uint64_t)(int64_t)(int8_t)op[1 + mlen];
++            ilen = 1;
++        } else {
++            imm = mmio_x86_imm(op + 1 + mlen, size, &ilen);
++        }
++        v = mmio_x86_alu(uc, alu, rd(dev, off, size), imm, size);
++        if (alu != MMIO_X86_CMP)
++            wr(dev, off, v, size);
++        MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 1 + mlen + ilen);
++        return 1;
++    }
++
++    case 0x84:                                  /* TEST r/m8, r8 */
++    case 0x85: {                                /* TEST r/m, r */
++        if (op[0] == 0x84)
++            size = 1;
++        mlen = mmio_x86_modrm(op + 1, rex_r, rex_b,
++                              &mod, &reg, &rm, &rip_rel);
++        if (mod == 3)
++            goto undecoded;
++        mmio_x86_alu(uc, MMIO_X86_AND, rd(dev, off, size),
++                     mmio_x86_read_operand_reg(uc, reg, size, has_rex), size);
++        MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 1 + mlen);
++        return 1;
++    }
++
++    case 0x86:                                  /* XCHG r/m8, r8 */
++    case 0x87: {                                /* XCHG r/m, r */
++        uint64_t rv;
++
++        if (op[0] == 0x86)
++            size = 1;
++        mlen = mmio_x86_modrm(op + 1, rex_r, rex_b,
++                              &mod, &reg, &rm, &rip_rel);
++        if (mod == 3)
++            goto undecoded;
++        rv = mmio_x86_read_operand_reg(uc, reg, size, has_rex);
++        v = rd(dev, off, size);
++        wr(dev, off, rv, size);
++        mmio_x86_write_operand_reg(uc, reg, v, size, has_rex);
++        MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 1 + mlen);
++        return 1;
++    }
++
++    case 0xC0: case 0xC1:                       /* shift r/m, imm8 */
++    case 0xD0: case 0xD1:                       /* shift r/m, 1 */
++    case 0xD2: case 0xD3: {                     /* shift r/m, CL */
++        unsigned count;
++
++        if (!(op[0] & 1))
++            size = 1;
++        mlen = mmio_x86_modrm(op + 1, rex_r, rex_b,
++                              &mod, &reg, &rm, &rip_rel);
++        if (mod == 3 || (reg & 7) < 4)          /* ROL ROR RCL RCR: not decoded */
++            goto undecoded;
++        ilen = 0;
++        if (op[0] <= 0xC1) {
++            count = op[1 + mlen];
++            ilen = 1;
++        } else if (op[0] <= 0xD1) {
++            count = 1;
++        } else {
++            count = (unsigned)(mmio_x86_get_reg(uc, 1) & 0xFF);   /* CL */
++        }
++        v = mmio_x86_shift(uc, reg & 7, rd(dev, off, size), count, size);
++        wr(dev, off, v, size);
++        MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 1 + mlen + ilen);
++        return 1;
++    }
++
++    case 0xF6:                                  /* group 3 r/m8 */
++    case 0xF7: {                                /* group 3 r/m */
++        int ext;
++
++        if (op[0] == 0xF6)
++            size = 1;
++        mlen = mmio_x86_modrm(op + 1, rex_r, rex_b,
++                              &mod, &reg, &rm, &rip_rel);
++        if (mod == 3)
++            goto undecoded;
++        ext = reg & 7;
++        if (ext <= 1) {                         /* TEST r/m, imm; /1 aliases /0 */
++            imm = mmio_x86_imm(op + 1 + mlen, size, &ilen);
++            mmio_x86_alu(uc, MMIO_X86_AND, rd(dev, off, size), imm, size);
++            MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 1 + mlen + ilen);
++            return 1;
++        }
++        if (ext == 2) {                         /* NOT: no flags */
++            v = ~rd(dev, off, size) & mmio_x86_size_mask(size);
++        } else if (ext == 3) {                  /* NEG: 0 - x */
++            v = mmio_x86_alu(uc, MMIO_X86_SUB, 0, rd(dev, off, size), size);
++        } else {                                /* MUL IMUL DIV IDIV */
++            goto undecoded;
++        }
++        wr(dev, off, v, size);
++        MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 1 + mlen);
++        return 1;
++    }
++
++    case 0xFE:                                  /* INC/DEC r/m8 */
++    case 0xFF: {                                /* INC/DEC r/m */
++        if (op[0] == 0xFE)
++            size = 1;
++        mlen = mmio_x86_modrm(op + 1, rex_r, rex_b,
++                              &mod, &reg, &rm, &rip_rel);
++        if (mod == 3 || (reg & 7) > 1)          /* CALL, JMP, PUSH: not decoded */
++            goto undecoded;
++        v = mmio_x86_incdec(uc, reg & 7, rd(dev, off, size), size);
++        wr(dev, off, v, size);
++        MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 1 + mlen);
++        return 1;
++    }
++
+     case 0x0F:
++        if (op[1] >= 0x40 && op[1] <= 0x4F) {   /* CMOVcc r, r/m */
++            mlen = mmio_x86_modrm(op + 2, rex_r, rex_b,
++                                  &mod, &reg, &rm, &rip_rel);
++            if (mod == 3)
++                goto undecoded;
++            v = rd(dev, off, size);             /* loaded whatever the condition */
++            if (mmio_x86_cond(mmio_x86_flags(uc), op[1] & 15))
++                mmio_x86_write_operand_reg(uc, reg, v, size, has_rex);
++            else if (size == 4)                 /* a false 32-bit CMOV still clears 63:32 */
++                mmio_x86_write_operand_reg(uc, reg, mmio_x86_get_reg(uc, reg),
++                                           4, has_rex);
++            MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 2 + mlen);
++            return 1;
++        }
++
++        if (op[1] >= 0x90 && op[1] <= 0x9F) {   /* SETcc r/m8 */
++            mlen = mmio_x86_modrm(op + 2, rex_r, rex_b,
++                                  &mod, &reg, &rm, &rip_rel);
++            if (mod == 3)
++                goto undecoded;
++            wr(dev, off, (uint64_t)mmio_x86_cond(mmio_x86_flags(uc), op[1] & 15), 1);
++            MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 2 + mlen);
++            return 1;
++        }
++
++        if (op[1] == 0xAF) {                    /* IMUL r, r/m */
++            mlen = mmio_x86_modrm(op + 2, rex_r, rex_b,
++                                  &mod, &reg, &rm, &rip_rel);
++            if (mod == 3)
++                goto undecoded;
++            v = mmio_x86_imul(uc, mmio_x86_read_operand_reg(uc, reg, size, has_rex),
++                              rd(dev, off, size), size);
++            mmio_x86_write_operand_reg(uc, reg, v, size, has_rex);
++            MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 2 + mlen);
++            return 1;
++        }
++
++        if (op[1] == 0xD6 && has66 && !rep) {   /* MOVQ m64, xmm */
++            mlen = mmio_x86_modrm(op + 2, rex_r, rex_b,
++                                  &mod, &reg, &rm, &rip_rel);
++            if (mod == 3)
++                goto undecoded;
++            memcpy(&v, mmio_x86_xmm(uc, reg), 8);
++            wr(dev, off, v, 8);
++            MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 2 + mlen);
++            return 1;
++        }
++
+         if (op[1] == 0xB6 || op[1] == 0xB7    /* MOVZX r, r/m8|16 */
+                 || op[1] == 0xBE || op[1] == 0xBF) {  /* MOVSX r, r/m8|16 */
+             int src_size = (op[1] == 0xB6 || op[1] == 0xBE) ? 1 : 2;
+@@ -410,14 +852,41 @@ static inline int mmio_emulate_x86_64(mmio_ctx_t *uc, uint32_t off, void *dev,
+             return 1;
+         }
+ 
+-        /* MOVUPS/MOVAPS: 16 bytes, issued as four dword accesses because
+-         * the device callbacks are dword-granular. F2/F3 are MOVSD/MOVSS
+-         * (8/4 bytes) and are not these forms. */
+-        if (op[1] == 0x10 || op[1] == 0x11) {
+-            int is_load = op[1] == 0x10;
++        /* MOVSS (F3) / MOVSD (F2): 4 or 8 bytes. A load from memory clears
++         * the rest of the register; a store writes only the low lane. */
++        if ((op[1] == 0x10 || op[1] == 0x11) && (rep == 0xF2 || rep == 0xF3)) {
++            int n = rep == 0xF2 ? 8 : 4;
++            uint8_t *x;
++
++            mlen = mmio_x86_modrm(op + 2, rex_r, rex_b,
++                                  &mod, &reg, &rm, &rip_rel);
++            if (mod == 3)
++                goto undecoded;
++            x = mmio_x86_xmm(uc, reg);
++            if (op[1] == 0x10) {
++                v = rd(dev, off, n);
++                memset(x, 0, 16);
++                memcpy(x, &v, (size_t)n);
++            } else {
++                v = 0;
++                memcpy(&v, x, (size_t)n);
++                wr(dev, off, v, n);
++            }
++            MMIO_CTX_SET_PC(uc, MMIO_CTX_PC(uc) + prefix + 2 + mlen);
++            return 1;
++        }
++
++        /* 16-byte moves, issued as four dword accesses because the device
++         * callbacks are dword-granular: MOVUPS/MOVUPD 0F 10/11, MOVAPS/MOVAPD
++         * 0F 28/29, MOVDQA (66) / MOVDQU (F3) 0F 6F/7F. Without a prefix,
++         * 0F 6F/7F are MMX moves, which are not tracked here. */
++        if (op[1] == 0x10 || op[1] == 0x11 || op[1] == 0x28 || op[1] == 0x29
++                || ((op[1] == 0x6F || op[1] == 0x7F)
++                    && (has66 || rep == 0xF3))) {
++            int is_load = op[1] == 0x10 || op[1] == 0x28 || op[1] == 0x6F;
+             int i;
+ 
+-            if (rep == 0xF2 || rep == 0xF3)
++            if (rep == 0xF2 || (rep == 0xF3 && op[1] != 0x6F && op[1] != 0x7F))
+                 goto undecoded;
+             mlen = mmio_x86_modrm(op + 2, rex_r, rex_b,
+                                   &mod, &reg, &rm, &rip_rel);
+diff --git a/tests/mmio_decode_x86_64/CMakeLists.txt b/tests/mmio_decode_x86_64/CMakeLists.txt
+new file mode 100644
+index 0000000..1f33f95
+--- /dev/null
++++ b/tests/mmio_decode_x86_64/CMakeLists.txt
+@@ -0,0 +1,17 @@
++cmake_minimum_required(VERSION 3.20)
++project(mmio_decode_x86_64_test C)
++# The x86-64 Linux trapped-MMIO decoder against the CPU itself: each
++# instruction runs once on plain memory and once on a PROT_NONE page whose
++# SIGSEGV handler emulates it, and the two outcomes must agree. Header-only;
++# elsewhere the test exits 77 (skipped).
++set(CMAKE_C_STANDARD 11)
++add_executable(mmio_decode_x86_64_test test_main.c)
++target_include_directories(mmio_decode_x86_64_test PRIVATE ../../src/platform)
++# The cases push and pop EFLAGS inside inline asm: keep the compiler out of
++# the red zone below RSP.
++if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
++    target_compile_options(mmio_decode_x86_64_test PRIVATE -mno-red-zone)
++endif()
++enable_testing()
++add_test(NAME mmio_decode_x86_64_test COMMAND mmio_decode_x86_64_test)
++set_tests_properties(mmio_decode_x86_64_test PROPERTIES SKIP_RETURN_CODE 77)
+diff --git a/tests/mmio_decode_x86_64/test_main.c b/tests/mmio_decode_x86_64/test_main.c
+new file mode 100644
+index 0000000..e590860
+--- /dev/null
++++ b/tests/mmio_decode_x86_64/test_main.c
+@@ -0,0 +1,506 @@
++/*
++ * mmio_decode_x86_64 - does the x86-64 Linux trapped-MMIO decoder do what the
++ * CPU does.
++ *
++ * Every case is one instruction with a memory operand, run twice: once on a
++ * plain page, where the CPU executes it, and once on a PROT_NONE page, where
++ * it faults and the SIGSEGV handler hands it to mmio_emulate_x86_64 against a
++ * device backed by a byte array. Registers, EFLAGS, the bytes around the
++ * operand and the number of device reads and writes must agree. The encodings
++ * come from the assembler, so the test cannot share a misreading of the
++ * opcode map with the decoder.
++ *
++ * What being wrong looks like is silent: a poll loop that reads the wrong
++ * flags, a register whose high half survives a 32-bit write, RIP left inside
++ * the instruction, or a compare that writes the register back to the device.
++ */
++#if defined(__x86_64__) && defined(__linux__)
++
++#define _GNU_SOURCE 1
++#include <setjmp.h>
++#include <signal.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <ucontext.h>
++
++#include "mmio_decode_x86_64.h"
++
++#define PAGE 4096
++#define OFF  0x40                       /* operand offset inside each page */
++#define SPAN 24                         /* bytes compared around the operand */
++
++#define FL_CF 0x0001u
++#define FL_PF 0x0004u
++#define FL_AF 0x0010u
++#define FL_ZF 0x0040u
++#define FL_SF 0x0080u
++#define FL_OF 0x0800u
++#define FL_ARITH (FL_CF | FL_PF | FL_AF | FL_ZF | FL_SF | FL_OF)
++
++static uint8_t *g_plain, *g_trap;
++static uint8_t g_dev[PAGE];
++static int g_reads, g_writes;
++static sigjmp_buf g_jb;
++static int g_failures, g_cases;
++
++static uint64_t t_rd(void *dev, uint32_t off, int size)
++{
++    uint64_t v = 0;
++
++    (void)dev;
++    g_reads++;
++    memcpy(&v, g_dev + off, (size_t)size);
++    return v;
++}
++
++static void t_wr(void *dev, uint32_t off, uint64_t v, int size)
++{
++    (void)dev;
++    g_writes++;
++    memcpy(g_dev + off, &v, (size_t)size);
++}
++
++static void on_segv(int sig, siginfo_t *si, void *ucv)
++{
++    uintptr_t a = (uintptr_t)si->si_addr;
++
++    if (a >= (uintptr_t)g_trap && a < (uintptr_t)g_trap + PAGE
++            && mmio_emulate_x86_64((ucontext_t *)ucv,
++                                   (uint32_t)(a - (uintptr_t)g_trap),
++                                   NULL, t_rd, t_wr))
++        return;
++    (void)sig;
++    siglongjmp(g_jb, 1);                /* not decoded: the case fails */
++}
++
++/* Machine state a case reads and writes: one general register, RCX (shift
++ * counts), EFLAGS and one XMM register. */
++struct st {
++    uint64_t r, c, fl;
++    uint8_t x[16];
++};
++
++typedef void (*case_fn)(uint8_t *p, struct st *s);
++
++/* A general-register case. cons is the register class of r: "r" for any,
++ * "Q" for one with a high byte (AH..DH). */
++#define GCASE(name, insn, cons)                                             \
++    static void name(uint8_t *p, struct st *s)                              \
++    {                                                                       \
++        uint64_t r = s->r, c = s->c, fl = s->fl;                            \
++        __asm__ volatile("push %[fl]\n\tpopfq\n\t" insn "\n\t"              \
++                         "pushfq\n\tpop %[fl]"                              \
++                         : [r] "+" cons (r), [fl] "+r" (fl), "+c" (c)       \
++                         : [p] "r" (p)                                      \
++                         : "memory", "cc");                                 \
++        s->r = r; s->c = c; s->fl = fl;                                     \
++    }
++
++/* The same with R10 as the register, for the REX.R/REX.B encodings. */
++#define RCASE(name, insn)                                                   \
++    static void name(uint8_t *p, struct st *s)                              \
++    {                                                                       \
++        uint64_t r = s->r, fl = s->fl;                                      \
++        __asm__ volatile("mov %[r], %%r10\n\tpush %[fl]\n\tpopfq\n\t"       \
++                         insn "\n\tpushfq\n\tpop %[fl]\n\tmov %%r10, %[r]"  \
++                         : [r] "+r" (r), [fl] "+r" (fl)                     \
++                         : [p] "r" (p)                                      \
++                         : "memory", "cc", "r10");                          \
++        s->r = r; s->fl = fl;                                               \
++    }
++
++/* An XMM case: the register round-trips through s->x around insn. */
++#define XCASE(name, xreg, insn)                                             \
++    static void name(uint8_t *p, struct st *s)                              \
++    {                                                                       \
++        __asm__ volatile("movdqu (%[x]), %%" xreg "\n\t" insn "\n\t"        \
++                         "movdqu %%" xreg ", (%[x])"                        \
++                         :                                                  \
++                         : [p] "r" (p), [x] "r" (s->x)                      \
++                         : "memory", xreg);                                 \
++    }
++
++/* ---- the cases ---------------------------------------------------------- */
++
++/* Two-operand ALU, register destination (02/03 ... 3A/3B). */
++GCASE(add_r32_m, "addl (%[p]), %k[r]", "r")
++GCASE(or_r32_m,  "orl (%[p]), %k[r]",  "r")
++GCASE(adc_r32_m, "adcl (%[p]), %k[r]", "r")
++GCASE(sbb_r32_m, "sbbl (%[p]), %k[r]", "r")
++GCASE(and_r32_m, "andl (%[p]), %k[r]", "r")
++GCASE(sub_r32_m, "subl (%[p]), %k[r]", "r")
++GCASE(xor_r32_m, "xorl (%[p]), %k[r]", "r")
++GCASE(cmp_r32_m, "cmpl (%[p]), %k[r]", "r")
++/* Memory destination (00/01 ... 38/39). */
++GCASE(add_m_r32, "addl %k[r], (%[p])", "r")
++GCASE(or_m_r32,  "orl %k[r], (%[p])",  "r")
++GCASE(adc_m_r32, "adcl %k[r], (%[p])", "r")
++GCASE(sbb_m_r32, "sbbl %k[r], (%[p])", "r")
++GCASE(and_m_r32, "andl %k[r], (%[p])", "r")
++GCASE(sub_m_r32, "subl %k[r], (%[p])", "r")
++GCASE(xor_m_r32, "xorl %k[r], (%[p])", "r")
++GCASE(cmp_m_r32, "cmpl %k[r], (%[p])", "r")
++/* Byte, word and quad widths; AH-style high-byte registers. */
++GCASE(add_r8_m,  "addb (%[p]), %b[r]", "Q")
++GCASE(sub_m_r8,  "subb %b[r], (%[p])", "Q")
++GCASE(cmp_rh_m,  "cmpb (%[p]), %h[r]", "Q")
++GCASE(and_m_rh,  "andb %h[r], (%[p])", "Q")
++GCASE(adc_rh_m,  "adcb (%[p]), %h[r]", "Q")
++GCASE(add_r16_m, "addw (%[p]), %w[r]", "r")
++GCASE(sbb_m_r16, "sbbw %w[r], (%[p])", "r")
++GCASE(cmp_r16_m, "cmpw (%[p]), %w[r]", "r")
++GCASE(add_r64_m, "addq (%[p]), %q[r]", "r")
++GCASE(sub_m_r64, "subq %q[r], (%[p])", "r")
++GCASE(adc_r64_m, "adcq (%[p]), %q[r]", "r")
++GCASE(cmp_r64_m, "cmpq (%[p]), %q[r]", "r")
++GCASE(and_r64_m, "andq (%[p]), %q[r]", "r")
++RCASE(and_r10d_m, "andl (%[p]), %%r10d")
++RCASE(or_m_r10b,  "orb %%r10b, (%[p])")
++/* Group 1 with an immediate (80/81/83). */
++GCASE(add_m_i32,  "addl $0x7fffffff, (%[p])", "r")
++GCASE(add_m_i8,   "addl $1, (%[p])", "r")
++GCASE(or_m_i8,    "orl $4, (%[p])", "r")
++GCASE(and_m_i8,   "andl $-2, (%[p])", "r")
++GCASE(cmp_m_i8,   "cmpl $0x10, (%[p])", "r")
++GCASE(adc_m_i8,   "adcl $1, (%[p])", "r")
++GCASE(sbb_m_i32,  "sbbl $0x80000000, (%[p])", "r")
++GCASE(xor_m8_i8,  "xorb $0x80, (%[p])", "r")
++GCASE(cmp_m8_i8,  "cmpb $5, (%[p])", "r")
++GCASE(sub_m16_i16, "subw $0x1234, (%[p])", "r")
++GCASE(add_m64_i8, "addq $-1, (%[p])", "r")
++GCASE(cmp_m64_i32, "cmpq $0x7fffffff, (%[p])", "r")
++/* TEST (84/85, F6/F7 /0). */
++GCASE(test_m_r32, "testl %k[r], (%[p])", "r")
++GCASE(test_m_r8,  "testb %b[r], (%[p])", "Q")
++GCASE(test_m_i32, "testl $0x10, (%[p])", "r")
++GCASE(test_m8_i8, "testb $1, (%[p])", "r")
++GCASE(test_m16_i16, "testw $0x8000, (%[p])", "r")
++GCASE(test_m64_i32, "testq $-1, (%[p])", "r")
++/* NOT, NEG, INC, DEC. */
++GCASE(not_m32, "notl (%[p])", "r")
++GCASE(not_m8,  "notb (%[p])", "r")
++GCASE(neg_m32, "negl (%[p])", "r")
++GCASE(neg_m64, "negq (%[p])", "r")
++GCASE(neg_m8,  "negb (%[p])", "r")
++GCASE(inc_m32, "incl (%[p])", "r")
++GCASE(dec_m32, "decl (%[p])", "r")
++GCASE(inc_m8,  "incb (%[p])", "r")
++GCASE(dec_m16, "decw (%[p])", "r")
++GCASE(inc_m64, "incq (%[p])", "r")
++/* XCHG. */
++GCASE(xchg_m_r32, "xchgl %k[r], (%[p])", "r")
++GCASE(xchg_m_rh,  "xchgb %h[r], (%[p])", "Q")
++/* Loads: MOV, MOVZX/MOVSX, MOVSXD. */
++GCASE(mov_r32_m,   "movl (%[p]), %k[r]", "r")
++GCASE(mov_m_r32,   "movl %k[r], (%[p])", "r")
++GCASE(mov_rh_m,    "movb (%[p]), %h[r]", "Q")
++GCASE(mov_m_i8,    "movb $0x5a, (%[p])", "r")
++GCASE(movzx_r32_m8, "movzbl (%[p]), %k[r]", "r")
++GCASE(movsx_r64_m16, "movswq (%[p]), %q[r]", "r")
++GCASE(movsxd_r64_m, "movslq (%[p]), %q[r]", "r")
++/* IMUL (0F AF, 69, 6B). */
++GCASE(imul_r32_m,     "imull (%[p]), %k[r]", "r")
++GCASE(imul_r32_m_i32, "imull $0x2d4, (%[p]), %k[r]", "r")
++GCASE(imul_r32_m_i8,  "imull $-3, (%[p]), %k[r]", "r")
++GCASE(imul_r64_m,     "imulq (%[p]), %q[r]", "r")
++GCASE(imul_r16_m_i16, "imulw $300, (%[p]), %w[r]", "r")
++/* CMOVcc. */
++GCASE(cmovne_r32_m, "cmovnel (%[p]), %k[r]", "r")
++GCASE(cmove_r32_m,  "cmovel (%[p]), %k[r]", "r")
++GCASE(cmovb_r32_m,  "cmovbl (%[p]), %k[r]", "r")
++GCASE(cmovle_r32_m, "cmovlel (%[p]), %k[r]", "r")
++GCASE(cmovg_r64_m,  "cmovgq (%[p]), %q[r]", "r")
++GCASE(cmovs_r16_m,  "cmovsw (%[p]), %w[r]", "r")
++GCASE(cmovp_r32_m,  "cmovpl (%[p]), %k[r]", "r")
++/* SETcc. */
++GCASE(seto_m,  "seto (%[p])", "r")
++GCASE(setb_m,  "setb (%[p])", "r")
++GCASE(sete_m,  "sete (%[p])", "r")
++GCASE(setne_m, "setne (%[p])", "r")
++GCASE(seta_m,  "seta (%[p])", "r")
++GCASE(sets_m,  "sets (%[p])", "r")
++GCASE(setp_m,  "setp (%[p])", "r")
++GCASE(setge_m, "setge (%[p])", "r")
++GCASE(setle_m, "setle (%[p])", "r")
++GCASE(setg_m,  "setg (%[p])", "r")
++/* Shifts (D0/D1 by 1, C0/C1 by imm8, D2/D3 by CL). */
++GCASE(shl1_m32,  "shll (%[p])", "r")
++GCASE(shl2_m32,  "shll $2, (%[p])", "r")
++GCASE(shr3_m32,  "shrl $3, (%[p])", "r")
++GCASE(sar1_m32,  "sarl (%[p])", "r")
++GCASE(sarcl_m32, "sarl %%cl, (%[p])", "r")
++GCASE(shl1_m8,   "shlb (%[p])", "r")
++GCASE(shrcl_m16, "shrw %%cl, (%[p])", "r")
++GCASE(sar63_m64, "sarq $63, (%[p])", "r")
++GCASE(shlcl_m64, "shlq %%cl, (%[p])", "r")
++GCASE(shrcl_m8,  "shrb %%cl, (%[p])", "r")
++/* SSE: MOVD/MOVQ, MOVSS/MOVSD, 16-byte moves; XMM9 for REX.R. */
++XCASE(movd_x_m,    "xmm1", "movd (%[p]), %%xmm1")
++XCASE(movd_m_x,    "xmm1", "movd %%xmm1, (%[p])")
++XCASE(movq_x_m,    "xmm1", "movq (%[p]), %%xmm1")
++XCASE(movq_m_x,    "xmm1", "movq %%xmm1, (%[p])")
++XCASE(movss_x_m,   "xmm1", "movss (%[p]), %%xmm1")
++XCASE(movss_m_x,   "xmm1", "movss %%xmm1, (%[p])")
++XCASE(movsd_x_m,   "xmm9", "movsd (%[p]), %%xmm9")
++XCASE(movsd_m_x,   "xmm1", "movsd %%xmm1, (%[p])")
++XCASE(movups_x_m,  "xmm1", "movups (%[p]), %%xmm1")
++XCASE(movaps_m_x,  "xmm1", "movaps %%xmm1, (%[p])")
++XCASE(movdqu_x_m,  "xmm9", "movdqu (%[p]), %%xmm9")
++XCASE(movdqa_m_x,  "xmm1", "movdqa %%xmm1, (%[p])")
++XCASE(movapd_x_m,  "xmm1", "movapd (%[p]), %%xmm1")
++
++/* Flags the architecture leaves undefined, so the two runs may differ. */
++enum { U_NONE, U_LOGIC, U_IMUL, U_SHIFT };
++
++struct tcase {
++    const char *name;
++    case_fn fn;
++    int undef;              /* U_* */
++    int reads, writes;      /* device accesses the emulation must make */
++    int bits;               /* operand width, for U_SHIFT */
++    int count;              /* shift count; -1 = CL */
++};
++
++#define C(fn, u, r, w)        { #fn, fn, u, r, w, 0, 0 }
++#define S(fn, bits, count)    { #fn, fn, U_SHIFT, 1, 1, bits, count }
++
++static const struct tcase cases[] = {
++    C(add_r32_m, U_NONE, 1, 0),  C(or_r32_m, U_LOGIC, 1, 0),
++    C(adc_r32_m, U_NONE, 1, 0),  C(sbb_r32_m, U_NONE, 1, 0),
++    C(and_r32_m, U_LOGIC, 1, 0), C(sub_r32_m, U_NONE, 1, 0),
++    C(xor_r32_m, U_LOGIC, 1, 0), C(cmp_r32_m, U_NONE, 1, 0),
++    C(add_m_r32, U_NONE, 1, 1),  C(or_m_r32, U_LOGIC, 1, 1),
++    C(adc_m_r32, U_NONE, 1, 1),  C(sbb_m_r32, U_NONE, 1, 1),
++    C(and_m_r32, U_LOGIC, 1, 1), C(sub_m_r32, U_NONE, 1, 1),
++    C(xor_m_r32, U_LOGIC, 1, 1), C(cmp_m_r32, U_NONE, 1, 0),
++    C(add_r8_m, U_NONE, 1, 0),   C(sub_m_r8, U_NONE, 1, 1),
++    C(cmp_rh_m, U_NONE, 1, 0),   C(and_m_rh, U_LOGIC, 1, 1),
++    C(adc_rh_m, U_NONE, 1, 0),   C(add_r16_m, U_NONE, 1, 0),
++    C(sbb_m_r16, U_NONE, 1, 1),  C(cmp_r16_m, U_NONE, 1, 0),
++    C(add_r64_m, U_NONE, 1, 0),  C(sub_m_r64, U_NONE, 1, 1),
++    C(adc_r64_m, U_NONE, 1, 0),  C(cmp_r64_m, U_NONE, 1, 0),
++    C(and_r64_m, U_LOGIC, 1, 0), C(and_r10d_m, U_LOGIC, 1, 0),
++    C(or_m_r10b, U_LOGIC, 1, 1),
++    C(add_m_i32, U_NONE, 1, 1),  C(add_m_i8, U_NONE, 1, 1),
++    C(or_m_i8, U_LOGIC, 1, 1),   C(and_m_i8, U_LOGIC, 1, 1),
++    C(cmp_m_i8, U_NONE, 1, 0),   C(adc_m_i8, U_NONE, 1, 1),
++    C(sbb_m_i32, U_NONE, 1, 1),  C(xor_m8_i8, U_LOGIC, 1, 1),
++    C(cmp_m8_i8, U_NONE, 1, 0),  C(sub_m16_i16, U_NONE, 1, 1),
++    C(add_m64_i8, U_NONE, 1, 1), C(cmp_m64_i32, U_NONE, 1, 0),
++    C(test_m_r32, U_LOGIC, 1, 0), C(test_m_r8, U_LOGIC, 1, 0),
++    C(test_m_i32, U_LOGIC, 1, 0), C(test_m8_i8, U_LOGIC, 1, 0),
++    C(test_m16_i16, U_LOGIC, 1, 0), C(test_m64_i32, U_LOGIC, 1, 0),
++    C(not_m32, U_NONE, 1, 1),    C(not_m8, U_NONE, 1, 1),
++    C(neg_m32, U_NONE, 1, 1),    C(neg_m64, U_NONE, 1, 1),
++    C(neg_m8, U_NONE, 1, 1),     C(inc_m32, U_NONE, 1, 1),
++    C(dec_m32, U_NONE, 1, 1),    C(inc_m8, U_NONE, 1, 1),
++    C(dec_m16, U_NONE, 1, 1),    C(inc_m64, U_NONE, 1, 1),
++    C(xchg_m_r32, U_NONE, 1, 1), C(xchg_m_rh, U_NONE, 1, 1),
++    C(mov_r32_m, U_NONE, 1, 0),  C(mov_m_r32, U_NONE, 0, 1),
++    C(mov_rh_m, U_NONE, 1, 0),   C(mov_m_i8, U_NONE, 0, 1),
++    C(movzx_r32_m8, U_NONE, 1, 0), C(movsx_r64_m16, U_NONE, 1, 0),
++    C(movsxd_r64_m, U_NONE, 1, 0),
++    C(imul_r32_m, U_IMUL, 1, 0), C(imul_r32_m_i32, U_IMUL, 1, 0),
++    C(imul_r32_m_i8, U_IMUL, 1, 0), C(imul_r64_m, U_IMUL, 1, 0),
++    C(imul_r16_m_i16, U_IMUL, 1, 0),
++    C(cmovne_r32_m, U_NONE, 1, 0), C(cmove_r32_m, U_NONE, 1, 0),
++    C(cmovb_r32_m, U_NONE, 1, 0),  C(cmovle_r32_m, U_NONE, 1, 0),
++    C(cmovg_r64_m, U_NONE, 1, 0),  C(cmovs_r16_m, U_NONE, 1, 0),
++    C(cmovp_r32_m, U_NONE, 1, 0),
++    C(seto_m, U_NONE, 0, 1),  C(setb_m, U_NONE, 0, 1),
++    C(sete_m, U_NONE, 0, 1),  C(setne_m, U_NONE, 0, 1),
++    C(seta_m, U_NONE, 0, 1),  C(sets_m, U_NONE, 0, 1),
++    C(setp_m, U_NONE, 0, 1),  C(setge_m, U_NONE, 0, 1),
++    C(setle_m, U_NONE, 0, 1), C(setg_m, U_NONE, 0, 1),
++    S(shl1_m32, 32, 1), S(shl2_m32, 32, 2), S(shr3_m32, 32, 3),
++    S(sar1_m32, 32, 1), S(sarcl_m32, 32, -1), S(shl1_m8, 8, 1),
++    S(shrcl_m16, 16, -1), S(sar63_m64, 64, 63), S(shlcl_m64, 64, -1),
++    S(shrcl_m8, 8, -1),
++    C(movd_x_m, U_NONE, 1, 0),   C(movd_m_x, U_NONE, 0, 1),
++    C(movq_x_m, U_NONE, 1, 0),   C(movq_m_x, U_NONE, 0, 1),
++    C(movss_x_m, U_NONE, 1, 0),  C(movss_m_x, U_NONE, 0, 1),
++    C(movsd_x_m, U_NONE, 1, 0),  C(movsd_m_x, U_NONE, 0, 1),
++    C(movups_x_m, U_NONE, 4, 0), C(movaps_m_x, U_NONE, 0, 4),
++    C(movdqu_x_m, U_NONE, 4, 0), C(movdqa_m_x, U_NONE, 0, 4),
++    C(movapd_x_m, U_NONE, 4, 0),
++};
++
++static uint64_t undef_flags(const struct tcase *t, uint64_t rcx)
++{
++    unsigned n;
++
++    switch (t->undef) {
++    case U_LOGIC:
++        return FL_AF;
++    case U_IMUL:
++        return FL_SF | FL_ZF | FL_AF | FL_PF;
++    case U_SHIFT:
++        n = (unsigned)(t->count < 0 ? (rcx & 0xFF) : (unsigned)t->count);
++        n &= t->bits == 64 ? 63u : 31u;
++        if (n == 0)
++            return 0;
++        return FL_AF | (n != 1 ? FL_OF : 0)
++             | ((int)n >= t->bits ? FL_CF : 0);
++    default:
++        return 0;
++    }
++}
++
++static void fill(uint8_t *mem, uint64_t v)
++{
++    uint64_t w[3] = { v, ~v, v * 0x9E3779B97F4A7C15ull };
++
++    memcpy(mem + OFF, w, SPAN);
++}
++
++/* Run one case on both pages. 0 = they agree. */
++static int run(const struct tcase *t, uint64_t mem, uint64_t r, uint64_t rcx,
++               uint64_t fl_in, uint64_t fl_base)
++{
++    struct st a, b;
++    uint64_t undef;
++    int i;
++
++    memset(&a, 0, sizeof a);
++    a.r = r;
++    a.c = rcx;
++    a.fl = fl_base | fl_in;
++    for (i = 0; i < 16; i++)
++        a.x[i] = (uint8_t)(0xC0 + i * 7 + (uint8_t)r);
++    b = a;
++    fill(g_plain, mem);
++    fill(g_dev, mem);
++    g_reads = g_writes = 0;
++    g_cases++;
++
++    t->fn(g_plain + OFF, &a);
++    if (sigsetjmp(g_jb, 1)) {
++        printf("FAIL: %s: not decoded\n", t->name);
++        return 1;
++    }
++    t->fn(g_trap + OFF, &b);
++
++    undef = undef_flags(t, rcx);
++    if (a.r != b.r || a.c != b.c || ((a.fl ^ b.fl) & ~undef)
++            || memcmp(a.x, b.x, 16)
++            || memcmp(g_plain + OFF, g_dev + OFF, SPAN)
++            || g_reads != t->reads || g_writes != t->writes) {
++        printf("FAIL: %s (mem 0x%016llX r 0x%016llX cl %u flags-in 0x%03llX)\n"
++               "      cpu:  r 0x%016llX flags 0x%03llX mem 0x%016llX\n"
++               "      trap: r 0x%016llX flags 0x%03llX mem 0x%016llX"
++               "  reads %d/%d writes %d/%d%s\n",
++               t->name, (unsigned long long)mem, (unsigned long long)r,
++               (unsigned)(rcx & 0xFF), (unsigned long long)fl_in,
++               (unsigned long long)a.r,
++               (unsigned long long)(a.fl & FL_ARITH),
++               (unsigned long long)*(uint64_t *)(g_plain + OFF),
++               (unsigned long long)b.r,
++               (unsigned long long)(b.fl & FL_ARITH),
++               (unsigned long long)*(uint64_t *)(g_dev + OFF),
++               g_reads, t->reads, g_writes, t->writes,
++               memcmp(a.x, b.x, 16) ? "  (xmm differs)" : "");
++        return 1;
++    }
++    return 0;
++}
++
++/* Instructions the decoder must refuse rather than step over. */
++static void check_refused(void)
++{
++    static const struct { const char *name; uint8_t code[4]; } bad[] = {
++        { "rol m32,1 (D1 /0)", { 0xD1, 0x00 } },
++        { "mul m32 (F7 /4)",   { 0xF7, 0x20 } },
++        { "bt m32,r32 (0F A3)", { 0x0F, 0xA3, 0x00 } },
++        { "call m64 (FF /2)",  { 0xFF, 0x10 } },
++        { "lock cmpxchg (0F B1)", { 0xF0, 0x0F, 0xB1, 0x08 } },
++        { "rcr m8,cl (D2 /3)", { 0xD2, 0x18 } },
++    };
++    size_t i;
++
++    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
++        ucontext_t uc;
++        int ok;
++
++        memset(&uc, 0, sizeof uc);
++        uc.uc_mcontext.gregs[REG_RIP] = (greg_t)(uintptr_t)bad[i].code;
++        g_reads = g_writes = 0;
++        g_cases++;
++        ok = mmio_emulate_x86_64(&uc, OFF, NULL, t_rd, t_wr);
++        if (ok || g_reads || g_writes
++                || uc.uc_mcontext.gregs[REG_RIP]
++                   != (greg_t)(uintptr_t)bad[i].code) {
++            printf("FAIL: %s was not refused\n", bad[i].name);
++            g_failures++;
++        }
++    }
++}
++
++int main(void)
++{
++    static const uint64_t vals[] = {
++        0, 1, 2, 0x0F, 0x10, 0x7F, 0x80, 0xFF, 0x7FFF, 0x8000, 0xFFFF,
++        0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x12345678, 0xDEADBEEF,
++        0x7FFFFFFFFFFFFFFFull, 0x8000000000000000ull, 0xFFFFFFFFFFFFFFFFull,
++        0x0123456789ABCDEFull,
++    };
++    static const uint64_t flag_sets[] = {
++        0, FL_ARITH, FL_CF, FL_ZF, FL_SF, FL_OF, FL_PF, FL_SF | FL_OF,
++    };
++    static const uint64_t counts[] = { 0, 1, 2, 7, 8, 9, 15, 16, 31, 32, 33, 63 };
++    struct sigaction sa;
++    uint64_t base;
++    size_t c, i, j, k, n;
++
++    g_plain = mmap(NULL, PAGE, PROT_READ | PROT_WRITE,
++                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    g_trap = mmap(NULL, PAGE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    if (g_plain == MAP_FAILED || g_trap == MAP_FAILED) {
++        perror("mmap");
++        return 1;
++    }
++    memset(&sa, 0, sizeof sa);
++    sa.sa_sigaction = on_segv;
++    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
++    sigaction(SIGSEGV, &sa, NULL);
++
++    __asm__ volatile("pushfq\n\tpop %0" : "=r"(base));
++    base &= ~(uint64_t)FL_ARITH;
++
++    for (c = 0; c < sizeof cases / sizeof cases[0]; c++) {
++        const struct tcase *t = &cases[c];
++        int failed = 0;
++
++        n = t->undef == U_SHIFT && t->count < 0
++            ? sizeof counts / sizeof counts[0] : 1;
++        for (i = 0; i < sizeof vals / sizeof vals[0] && !failed; i++)
++            for (j = 0; j < sizeof vals / sizeof vals[0] && !failed; j += 3)
++                for (k = 0; k < sizeof flag_sets / sizeof flag_sets[0] && !failed; k++) {
++                    size_t q;
++
++                    for (q = 0; q < n && !failed; q++) {
++                        uint64_t r = vals[j] ^ 0xA5A5A5A500000000ull;
++
++                        failed = run(t, vals[i], r, n > 1 ? counts[q] : 0x5A,
++                                     flag_sets[k], base);
++                    }
++                }
++        g_failures += failed;
++    }
++    check_refused();
++
++    printf("%s: %d failure(s) in %zu instruction forms, %d runs\n",
++           g_failures ? "FAIL" : "PASS", g_failures,
++           sizeof cases / sizeof cases[0], g_cases);
++    return g_failures ? 1 : 0;
++}
++
++#else
++#include <stdio.h>
++int main(void)
++{
++    printf("SKIP: the x86-64 Linux decoder is not built on this host\n");
++    return 77;
++}
++#endif

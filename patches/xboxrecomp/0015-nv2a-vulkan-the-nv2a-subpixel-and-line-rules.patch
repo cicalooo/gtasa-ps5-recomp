@@ -1,0 +1,196 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] nv2a vulkan: the NV2A's subpixel and line rules
+
+The Xbox D3D runtime puts 0.53125 into the viewport offset, so a quad
+drawn from guest pixel 0 has its edge at 0.53125. The NV2A takes window
+x and y with 4 fractional bits, truncated (as xemu's roundScreenCoords):
+the edge is at 0.5, through the first pixel's centre, and the top-left
+rule draws that pixel. Vulkan rasterises the exact position, the edge
+misses the centre, and the first row and column stay undrawn. GTA San
+Andreas' shadow passes, drawn at 1x since patch 0014 (a 64x64 camera
+inverted by a full-target quad, a 32x32 copy, blur and copy back), left
+those rows and columns holding the target's old contents, and the copy
+back averaged them into the shadow's second row and column: a faint line
+on the ground beside the player.
+
+Both vertex shaders now truncate window x and y to 1/16 pixel, in guest
+pixels: the vertex programs' screen-space epilogue (d3d8_vsh_glsl.c) and
+the pass-through for pre-transformed and fixed-function vertices
+(nv2a_pb_vulkan.c). At a render scale the step stays 1/16 of a guest
+pixel, as on the Xbox.
+
+Lines: the NV2A draws them by the diamond-exit rule (D3D's and GL's): a
+segment draws the pixel it starts in and not the one it ends in, so a
+closed strip draws every corner. Vulkan's default draws each segment as
+a rectangle from vertex to vertex, and a pixel centre on an end is in or
+out by the polygon rule: at 1x the shadow's one-texel border left a
+corner undrawn, which the ground draw clamps to far past the shadow (the
+wedges of patch 0014). Where the device has VK_EXT_line_rasterization's
+bresenhamLines it is switched on, and line pipelines use
+VK_LINE_RASTERIZATION_MODE_BRESENHAM_EXT; without it lines keep the
+device's rule, and a message says so.
+
+Checked headless with every target of 128x128 or less seeded white
+instead of the guest's bytes: no target keeps a white edge but the
+gradient's last column, which its row strips end on (undrawn on the Xbox
+as well, and read only into the column the border covers), and the
+ground shows neither wedges nor the line.
+
+---
+diff --git a/NOTICE-takedawn.md b/NOTICE-takedawn.md
+index a2b8825..af6bb5b 100644
+--- a/NOTICE-takedawn.md
++++ b/NOTICE-takedawn.md
+@@ -76,7 +76,10 @@ render target sampled with alpha 1 (`nv2a_pb_vulkan.c`, patch 0012), lines
+ as wide as the render scale where the device has wideLines (`nv2a_vk_core.c`
+ .h and `nv2a_pb_vulkan.c`, patch 0013), and render targets of 128x128 or less
+ drawn at 1x, with lines and polygon offset at the target's own scale
+-(`nv2a_pb_vulkan.c`, patch 0014).
++(`nv2a_pb_vulkan.c`, patch 0014), and the NV2A's rasterisation rules: window
++x and y truncated to 1/16 pixel, and lines by the diamond-exit rule where the
++device has bresenhamLines (`d3d8_vsh_glsl.c`, `nv2a_vk_core.c` .h and
++`nv2a_pb_vulkan.c`, patch 0015).
+ 
+ The fork's NOTICE sections that concern these files follow, as it gives them.
+ 
+diff --git a/src/d3d/d3d8_vsh_glsl.c b/src/d3d/d3d8_vsh_glsl.c
+index 7bca4a1..b1fae86 100644
+--- a/src/d3d/d3d8_vsh_glsl.c
++++ b/src/d3d/d3d8_vsh_glsl.c
+@@ -331,6 +331,17 @@ int d3d8_vsh_generate_glsl(const NV2AVshProgram *program, unsigned flags,
+         /* As the MSL: pixels -> NDC, z -> [0,1], times w again so the
+          * rasteriser's divide gives perspective-correct interpolation. */
+         sb_append(&sb,
++            /* gtasa-ps5-recomp: window x and y as the NV2A's rasteriser
++             * takes them, with 4 fractional bits, truncated (as xemu's
++             * roundScreenCoords). The Xbox D3D runtime puts 0.53125 into
++             * the viewport offset: a full-target quad from 0 has its edge at
++             * 0.53125, which truncates to 0.5, through the first pixel's
++             * centre, and the top-left rule draws that pixel. Unsnapped, the
++             * edge misses it: GTA San Andreas' shadow passes left the first
++             * row and column of their 64x64 and 32x32 targets undrawn, and
++             * the blur carried them into the shadow as a line on the
++             * ground. */
++            "    oPos.xy = trunc(oPos.xy * 16.0) / 16.0;\n"
+             "    float pw = (oPos.w == 0.0) ? 1.0 : oPos.w;\n"
+             /* vp_scale.w: polygon offset's constant part, normalised
+              * (nv2a_vp_consts_fill), as the MSL. */
+diff --git a/src/d3d/nv2a_pb_vulkan.c b/src/d3d/nv2a_pb_vulkan.c
+index c0e62bf..a268a84 100644
+--- a/src/d3d/nv2a_pb_vulkan.c
++++ b/src/d3d/nv2a_pb_vulkan.c
+@@ -158,10 +158,13 @@ static const char s_vs_pass_glsl[] =
+      * does for pre-transformed vertices; the executor's fixed-function
+      * triangles (nv2a_pb_seam.h) carry their 1/w here. Any other rhw (0, the
+      * 2D quads' usual) draws at w = 1 as before; one w across a primitive
+-     * changes nothing either way. */
++     * changes nothing either way.
++     * gtasa-ps5-recomp: x and y to the NV2A's 1/16 pixel, truncated, as
++     * the vertex programs' (d3d8_vsh_glsl.c). */
+     "void main() {\n"
+     "    float pw = (a_pos.w > 0.0 && a_pos.w < 3.0e38) ? 1.0 / a_pos.w : 1.0;\n"
+-    "    gl_Position = vec4((a_pos.xy * vp.c[0].xy + vp.c[1].xy) * pw,\n"
++    "    vec2 sp = trunc(a_pos.xy * 16.0) / 16.0;\n"
++    "    gl_Position = vec4((sp * vp.c[0].xy + vp.c[1].xy) * pw,\n"
+     "                       clamp(a_pos.z * vp.c[0].z + vp.c[0].w, 0.0, 1.0) * pw, pw);\n"
+     "    o_d0 = a_d0; o_d1 = a_d1;\n"
+     "    o_t0 = a_t0; o_t1 = a_t1; o_t2 = a_t2; o_t3 = a_t3;\n"
+@@ -2258,6 +2261,7 @@ static VkPipeline pipeline_new(const PsoKey *k, int prewarm)
+     VkPipelineInputAssemblyStateCreateInfo ia;
+     VkPipelineViewportStateCreateInfo vp;
+     VkPipelineRasterizationStateCreateInfo rs;
++    VkPipelineRasterizationLineStateCreateInfoEXT ls;
+     VkPipelineMultisampleStateCreateInfo ms;
+     VkPipelineDepthStencilStateCreateInfo ds;
+     VkPipelineColorBlendAttachmentState cba;
+@@ -2325,6 +2329,14 @@ static VkPipeline pipeline_new(const PsoKey *k, int prewarm)
+      * the rows of GTA San Andreas's shadow gradient, drawn a line a row. The
+      * width is dynamic state, set at each line draw: a small target is drawn
+      * at 1x (rt_scale_x2), the frame at the render scale. */
++    /* gtasa-ps5-recomp: and by the diamond-exit rule where the device has
++     * bresenhamLines (nv2a_vk_core.c), as the NV2A draws them. */
++    if (k->topo == NV2A_TOPO_LINES && C && C->bresenham_lines) {
++        memset(&ls, 0, sizeof ls);
++        ls.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO_EXT;
++        ls.lineRasterizationMode = VK_LINE_RASTERIZATION_MODE_BRESENHAM_EXT;
++        rs.pNext = &ls;
++    }
+     memset(&ms, 0, sizeof ms);
+     ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+diff --git a/src/d3d/nv2a_vk_core.c b/src/d3d/nv2a_vk_core.c
+index dca5751..fa7d3a6 100644
+--- a/src/d3d/nv2a_vk_core.c
++++ b/src/d3d/nv2a_vk_core.c
+@@ -205,6 +205,8 @@ static int make_device(void)
+     VkPhysicalDeviceVulkan12Features f12;
+     VkPhysicalDeviceVulkan13Features f13;
+     VkPhysicalDeviceFeatures2 have2;
++    VkPhysicalDeviceLineRasterizationFeaturesEXT have_lr, lr;
++    int want_lr;
+     VkPhysicalDeviceVulkan12Features have12;
+     VkPhysicalDeviceVulkan13Features have13;
+     VkDeviceCreateInfo dci;
+@@ -236,6 +238,7 @@ static int make_device(void)
+     if (!avail)
+         return fail("%s%s", "out of memory ", VK_ERROR_OUT_OF_HOST_MEMORY);
+     vkEnumerateDeviceExtensionProperties(s_core.phys, NULL, &navail, avail);
++    want_lr = has_ext(avail, navail, VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME);
+     if (s_core.surface)
+         exts[ne++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+     /* A portability implementation's subset must be enabled when listed. */
+@@ -287,9 +290,12 @@ static int make_device(void)
+     if (want_pw2)
+         have13.pNext = &have_pid2;
+ #endif
++    memset(&have_lr, 0, sizeof have_lr);
++    have_lr.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT;
++    have_lr.pNext = &have12;
+     memset(&have2, 0, sizeof have2);
+     have2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+-    have2.pNext = &have12;
++    have2.pNext = want_lr ? (void *)&have_lr : (void *)&have12;
+     vkGetPhysicalDeviceFeatures2(s_core.phys, &have2);
+     if (!have13.dynamicRendering || !have13.synchronization2 || !have12.timelineSemaphore)
+         return fail("%s lacks dynamic rendering, synchronization2 or timeline"
+@@ -383,6 +389,27 @@ static int make_device(void)
+         s_core.wide_lines = 1;
+         s_core.max_line_width = s_core.props.limits.lineWidthRange[1];
+     }
++    /* gtasa-ps5-recomp: lines by the diamond-exit rule (Bresenham), the
++     * NV2A's and D3D's: a segment draws the pixel it starts in, not the one
++     * it ends in, so a closed strip draws every corner. Vulkan's default on
++     * a strictLines device is a rectangle from vertex to vertex, and a pixel
++     * centre at or just past an end is in or out by the polygon rule. GTA
++     * San Andreas rings its 32x32 shadow with a strip through the texel
++     * centres; at 1x a corner was left undrawn, holding whatever the target
++     * held, and the ground draw clamps to that corner far past the shadow.
++     * Optional: without the extension lines keep the device's default. */
++    if (want_lr && have_lr.bresenhamLines) {
++        memset(&lr, 0, sizeof lr);
++        lr.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT;
++        lr.bresenhamLines = VK_TRUE;
++        lr.pNext = f2.pNext;
++        f2.pNext = &lr;
++        exts[ne++] = VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME;
++        s_core.bresenham_lines = 1;
++    } else {
++        fprintf(stderr, "[vulkan] %s: no bresenhamLines (VK_EXT_line_rasterization); lines"
++                " keep the device's rule\n", s_core.name);
++    }
+     s_core.max_aniso = have2.features.samplerAnisotropy
+                      ? s_core.props.limits.maxSamplerAnisotropy : 0.0f;
+     if (!have12.hostQueryReset)
+diff --git a/src/d3d/nv2a_vk_core.h b/src/d3d/nv2a_vk_core.h
+index fc2d2fb..b9d0dc2 100644
+--- a/src/d3d/nv2a_vk_core.h
++++ b/src/d3d/nv2a_vk_core.h
+@@ -53,6 +53,8 @@ struct nvk_core {
+     int                              bc;             /* textureCompressionBC on: BC1/BC3 images (texture packs, BO-312) */
+     int                              wide_lines;     /* wideLines on (gtasa-ps5-recomp: lines at the render scale) */
+     float                            max_line_width; /* lineWidthRange[1] with wideLines */
++    int                              bresenham_lines; /* VK_EXT_line_rasterization's bresenhamLines on
++                                                       * (gtasa-ps5-recomp: the NV2A's diamond-exit lines) */
+     int                              depth_clamp;    /* depthClamp and shaderClipDistance on: the title's clip range, not the far plane (BO-332) */
+     char                             name[256];
+ };

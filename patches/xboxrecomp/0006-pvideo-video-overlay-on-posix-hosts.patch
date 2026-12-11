@@ -1,0 +1,250 @@
+From: gtasa-ps5-recomp
+Subject: [PATCH] pvideo: video overlay on POSIX hosts (STOP, bank hand-back, SDL scanout)
+
+PVIDEO is modelled only behind the Windows MMIO hook (nv2a_core.c's
+pvideo_write, nv2a_mmio_hook.c's consume, fb_present.c's fb_overlay). On
+POSIX the GPU aperture is plain guest memory: the title's D3D writes the
+registers and nothing answers. D3DDevice_EnableOverlay(FALSE) writes STOP
+and spins until BUFFER reads 0, so GTA San Andreas's XMV player hung at the
+end of its first movie (and, under RECOMP_GUEST_LOCK, starved every other
+guest thread); and the SDL window never showed a movie frame.
+
+- kernel_bridge.c, at every vblank: STOP is a command, as in pvideo_write
+  (bit 0 clears BUFFER, the register reads back 0); while no window scans
+  the overlay out, the pending banks are handed back as a display would.
+- fb_present_sdl.c: fb_overlay for this host. The registers are read in
+  place, each newly pending bank is drawn over the frame with
+  pvideo_scanout.h and handed back by clearing its BUFFER bit; the last bank
+  is redrawn while no new one comes. The window polls at 16 ms while the
+  overlay is on (nothing flips during a movie), puts the frame back when it
+  goes off, and does not look before the title has a display.
+
+Checked with GTA San Andreas: logos.xmv and intro.xmv play through to the
+title screen, and the attract loop replays them.
+
+---
+diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
+index 273e423..0e0808e 100644
+--- a/src/kernel/kernel_bridge.c
++++ b/src/kernel/kernel_bridge.c
+@@ -3096,6 +3096,37 @@ uint32_t xbox_VblankCount(void)
+     return (uint32_t)g_vblank_total;
+ }
+ 
++#if !defined(_WIN32)
++/* PVIDEO, the video overlay, where the GPU aperture is plain guest memory
++ * (no MMIO hook: nv2a_core.c's pvideo_write never runs). Titles play movies
++ * through it: D3D sets a bank's bit in BUFFER, the scanout clears it once it
++ * has taken the bank, and D3DDevice_EnableOverlay(FALSE) writes STOP and
++ * spins until BUFFER reads 0. With nothing clearing it, GTA San Andreas's
++ * XMV player hung at the end of its first movie.
++ *
++ * STOP is a command, as in pvideo_write: bit 0 clears BUFFER, and the
++ * register reads back 0. The SDL window takes each bank it shows
++ * (fb_present_sdl.c) and sets g_pvideo_window_consumes while it does; with
++ * no window, every vblank takes the pending banks, as a display would. */
++volatile int g_pvideo_window_consumes;
++
++static void kernel_pvideo_vblank(void)
++{
++    volatile uint32_t *pv;
++    ptrdiff_t off = xbox_GetMemoryOffset();
++
++    if (!off)
++        return;
++    pv = (volatile uint32_t *)((uintptr_t)0xFD008000u + off);  /* NV2A + NV_PVIDEO */
++    if (__atomic_load_n(&pv[0x704 / 4], __ATOMIC_ACQUIRE) & 1u) {        /* STOP */
++        __atomic_store_n(&pv[0x700 / 4], 0u, __ATOMIC_RELEASE);          /* BUFFER */
++        __atomic_store_n(&pv[0x704 / 4], 0u, __ATOMIC_RELEASE);
++    } else if (!__atomic_load_n(&g_pvideo_window_consumes, __ATOMIC_ACQUIRE)) {
++        __atomic_and_fetch(&pv[0x700 / 4], ~0x11u, __ATOMIC_ACQ_REL);   /* both banks */
++    }
++}
++#endif
++
+ /* Count one vblank, and once per 600 print a line that
+  * should read ~10000 ms. Also the shortest and longest gap between two, by
+  * the performance counter rather than the clock the schedule runs on. */
+@@ -3108,6 +3139,9 @@ static void kernel_vblank_count(long long now)
+     LARGE_INTEGER q;
+ 
+     InterlockedIncrement(&g_vblank_total);
++#if !defined(_WIN32)
++    kernel_pvideo_vblank();
++#endif
+     if (!qf.QuadPart)
+         QueryPerformanceFrequency(&qf);
+     QueryPerformanceCounter(&q);
+diff --git a/src/video/fb_present_sdl.c b/src/video/fb_present_sdl.c
+index b9b8c3e..abeed28 100644
+--- a/src/video/fb_present_sdl.c
++++ b/src/video/fb_present_sdl.c
+@@ -54,6 +54,100 @@ extern ptrdiff_t xbox_GetMemoryOffset(void);
+ #define FB_W 640u
+ #define FB_H 480u
+ 
++/* ── PVIDEO overlay (movies) ──
++ *
++ * fb_present.c's fb_overlay for this host. Here the GPU aperture is plain
++ * guest memory that the title's D3D writes directly (there is no MMIO hook),
++ * so the registers are read in place, and a bank is handed back once shown
++ * by clearing its BUFFER bit there. kernel_bridge.c runs STOP, and takes the
++ * banks itself while no window is scanning them (g_pvideo_window_consumes).
++ * Without this a movie played sound over the last flipped frame. */
++#include "pvideo_scanout.h"
++
++#define PVIDEO_REGS_VA 0xFD008000u          /* NV2A aperture + NV_PVIDEO */
++extern volatile int g_pvideo_window_consumes;
++
++static uint32_t *s_ov_rgb;                  /* frame with the overlay on it */
++static uint8_t  *s_ov_src;                  /* the last bank taken, redrawn */
++static size_t    s_ov_bytes;
++static unsigned  s_ov_bank;
++static uint32_t  s_ov_regs[0x1000 / 4];
++
++/* Draws the overlay over base (FB_W x FB_H, bpp 2 or 4; NULL is black) into
++ * s_ov_rgb. Returns 0, drawing nothing, while the overlay is off. */
++static int overlay_compose(const uint8_t *base, uint32_t bpp, uint32_t pitch)
++{
++    volatile uint32_t *pv = (volatile uint32_t *)
++        ((uintptr_t)PVIDEO_REGS_VA + xbox_GetMemoryOffset());
++    uint32_t regs[0x1000 / 4];
++    unsigned i, bank, y, x;
++    int drew = 0;
++
++    for (i = 0; i < 0x1000 / 4; i++)
++        regs[i] = pv[i];
++    if ((regs[NV_PVIDEO_STOP / 4] & 1u) ||
++        (s_ov_src && regs[(NV_PVIDEO_SIZE_IN + s_ov_bank * 4) / 4] == UINT32_MAX)) {
++        free(s_ov_src);
++        s_ov_src = NULL;
++        if (regs[NV_PVIDEO_STOP / 4] & 1u)
++            return 0;
++    }
++    if (!(regs[NV_PVIDEO_BUFFER / 4] & 0x11u) && !s_ov_src)
++        return 0;
++    if (!s_ov_rgb && !(s_ov_rgb = (uint32_t *)malloc((size_t)FB_W * FB_H * 4)))
++        return 0;
++    for (y = 0; y < FB_H; y++) {
++        uint32_t *dst = s_ov_rgb + (size_t)y * FB_W;
++        if (!base || (bpp != 2 && bpp != 4)) {
++            memset(dst, 0, (size_t)FB_W * 4);
++        } else if (bpp == 4) {
++            memcpy(dst, base + (size_t)y * pitch, (size_t)FB_W * 4);
++        } else {
++            const uint16_t *p = (const uint16_t *)(base + (size_t)y * pitch);
++            for (x = 0; x < FB_W; x++) {
++                uint32_t v = p[x];
++                dst[x] = (((v >> 11) & 0x1F) * 255u / 31u) << 16
++                       | (((v >> 5) & 0x3F) * 255u / 63u) << 8
++                       | ((v & 0x1F) * 255u / 31u);
++            }
++        }
++    }
++    for (bank = 0; bank < 2; ++bank) {
++        uint64_t physical = (uint64_t)regs[(NV_PVIDEO_BASE + bank * 4) / 4] +
++                            regs[(NV_PVIDEO_OFFSET + bank * 4) / 4];
++        unsigned vpitch = regs[(NV_PVIDEO_FORMAT + bank * 4) / 4] & NV_PVIDEO_FORMAT_PITCH;
++        unsigned height = (regs[(NV_PVIDEO_SIZE_IN + bank * 4) / 4] >> 16) & 0x7ff;
++        uint64_t bytes = (uint64_t)vpitch * height;
++        uint8_t *snap;
++
++        if (!(regs[NV_PVIDEO_BUFFER / 4] & (1u << (bank * 4u))))
++            continue;
++        if (!bytes || physical + bytes > 0x04000000u)   /* inside the 64 MB of RAM */
++            continue;
++        snap = (uint8_t *)malloc((size_t)bytes);
++        if (!snap)
++            continue;
++        memcpy(snap, (const void *)((uintptr_t)(0x80000000u + (uint32_t)physical)
++                                    + xbox_GetMemoryOffset()), (size_t)bytes);
++        if (!pvideo_scanout(regs, snap, (size_t)bytes, s_ov_rgb, FB_W, FB_H, bank)) {
++            free(snap);
++            continue;
++        }
++        free(s_ov_src);
++        s_ov_src = snap;
++        s_ov_bytes = (size_t)bytes;
++        s_ov_bank = bank;
++        memcpy(s_ov_regs, regs, sizeof s_ov_regs);
++        __atomic_and_fetch(&pv[NV_PVIDEO_BUFFER / 4], ~(1u << (bank * 4u)),
++                           __ATOMIC_ACQ_REL);
++        drew = 1;
++    }
++    if (!drew && s_ov_src)
++        drew = pvideo_scanout(s_ov_regs, s_ov_src, s_ov_bytes, s_ov_rgb,
++                              FB_W, FB_H, s_ov_bank);
++    return drew;
++}
++
+ /* ── Handoff: three slots, one each for writer, reader and the ready frame ── */
+ 
+ struct fb_slot {
+@@ -342,7 +436,9 @@ int xbox_HostWindowMain(int (*guest_main)(void))
+     xbox_InputSetMainPump(1);
+     xbox_InputSdlInit();
+     s_running = 1;
++    __atomic_store_n(&g_pvideo_window_consumes, 1, __ATOMIC_RELEASE);
+     if (!start_guest()) {
++        __atomic_store_n(&g_pvideo_window_consumes, 0, __ATOMIC_RELEASE);
+         fprintf(stderr, "  [FBWIN] cannot start the guest thread; running headless\n");
+         s_running = 0;
+         xbox_InputSetMainPump(0);
+@@ -352,6 +448,7 @@ int xbox_HostWindowMain(int (*guest_main)(void))
+         return guest_main();
+     }
+ 
++    int ov_on = 0;                       /* overlay drawn last time round */
+     while (!quit && !guest_done) {
+         SDL_Event ev;
+         uint64_t seq, now;
+@@ -361,7 +458,7 @@ int xbox_HostWindowMain(int (*guest_main)(void))
+         /* Before the first flip, poll at the display rate: the window then
+          * reads the display surface itself. After, the flip's event wakes
+          * the loop. */
+-        if (SDL_WaitEventTimeout(&ev, shown_seq ? 100 : 16)) {
++        if (SDL_WaitEventTimeout(&ev, shown_seq && !ov_on ? 100 : 16)) {
+             do {
+                 /* Keys for the pad stand-in, and the window events that
+                  * release them; it only reads the event. */
+@@ -400,6 +497,32 @@ int xbox_HostWindowMain(int (*guest_main)(void))
+             if (bpp == 2 || bpp == 4)
+                 px = (const uint8_t *)((uintptr_t)s_fb_va + xbox_GetMemoryOffset());
+         }
++        /* The overlay goes over what the window shows, whether or not a new
++         * frame came: during a movie nothing flips. When it goes off, the
++         * frame under it is put back. */
++        {
++            const uint8_t *base = px;
++            uint32_t bbpp = bpp, bpitch = pitch;
++            int was_on = ov_on;
++
++            if (!base && shown_seq) {
++                base = s_slot[s_front].px;
++                bbpp = s_slot[s_front].bpp;
++                bpitch = FB_W * bbpp;
++            }
++            /* Not before the title has a display: the window starts
++             * before the guest's memory is mapped. */
++            ov_on = (shown_seq || s_fb_va) && overlay_compose(base, bbpp, bpitch);
++            if (ov_on) {
++                px = (const uint8_t *)s_ov_rgb;
++                bpp = 4;
++                pitch = FB_W * 4;
++            } else if (was_on && !px && base) {
++                px = base;
++                bpp = bbpp;
++                pitch = bpitch;
++            }
++        }
+         if (px) {
+             if (!tex || bpp != tex_bpp) {
+                 if (tex)
+@@ -439,6 +562,7 @@ int xbox_HostWindowMain(int (*guest_main)(void))
+ 
+     /* No present may be mid-publish (it pushes an SDL event) once SDL goes. */
+     __atomic_store_n(&s_running, 0, __ATOMIC_SEQ_CST);
++    __atomic_store_n(&g_pvideo_window_consumes, 0, __ATOMIC_RELEASE);
+     while (__atomic_load_n(&s_in_present, __ATOMIC_SEQ_CST))
+         sched_yield();
+     fprintf(stderr, "  [FBWIN] %s\n", quit ? "window closed" : "guest returned");

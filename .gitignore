@@ -1,0 +1,19 @@
+# Game-derived material never enters the repo
+/generated/
+*.xbe
+*.xiso
+*.iso
+/build/
+/build-*/
+# The console title folder: holds the lifted game code
+/dist/
+# Release archives (ps5/tools/package.sh)
+/release/
+# Built payloads
+/ps5/payload/*/*.elf
+# Local tool state
+__pycache__/
+*.pyc
+# Run-time files written to the working directory
+xbox_kernel.log
+gtasa_hang_*.txt
