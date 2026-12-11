@@ -17,6 +17,7 @@ goes to `generated/` (gitignored).
 | `analysis/xbsymdb.txt`, `analysis/switches.tsv` | Lift inputs, addresses only: XbSymbolDatabase's XDK function names (Phase 0.2) and Ghidra's switch tables |
 | `tools/lift.sh` | xboxrecomp pipeline on the locked XBE (refuses any other) |
 | `tools/check_lift.py` | Lift statistics and switch-table coverage check |
+| `tools/check_dump.py` | For players: checks a disc image, folder or `default.xbe` is the release the port runs (the title's own check) |
 | `tools/vtable_seeds.py` | Seeds vtable-only virtual methods the disassembler merged into a neighbour (run by `lift.sh`) |
 | `tools/ghidra/` | Headless Ghidra scripts (query, apply symbols) |
 | `src/` | Linux host: `main.c`, hand-written guest functions, D3D8LTCG glue |

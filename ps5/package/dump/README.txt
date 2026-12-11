@@ -6,8 +6,10 @@ this folder or in one folder inside it, or your disc's image (.iso or .xiso):
   /data/homebrew/PPSA99540/dump/default.xbe          (and the rest of the disc)
   /data/homebrew/PPSA99540/dump/San Andreas.iso
 
-It must be the USA Original Xbox release of Grand Theft Auto: San Andreas
-(title 54540082). Other releases and the PC, PS2 or later versions are refused.
+It must be the USA (NTSC-U) Original Xbox release of Grand Theft Auto: San
+Andreas (title ID 54540082, June 2005). PAL and Japanese Xbox discs, and the
+PC, PS2 and later versions, are refused. To check your copy on a PC first,
+run tools/check_dump.py from the port's GitHub page on it.
 
 Then start San Andreas from the home screen. Files are moved into place at
 once. An image is unpacked with its progress on screen: with a payload loader

@@ -18,31 +18,41 @@
 - Mod folders: drop-in replacement files and texture packs, without touching your game files.
 - Installs from your own disc's files or disc image, with progress on screen.
 
+## Which version of the game you need
+
+> **Only one version works:** *Grand Theft Auto: San Andreas* for the **Original Xbox**, the **USA (NTSC-U) release**, title ID **54540082**, the disc released in June 2005 (its `default.xbe` was built on 2005-05-10).
+
+The port runs that disc's own program, translated to PS5 code, so it needs exactly that program. Any other version is refused, including other Xbox regions or printings and other platforms.
+
+| Works | Doesn't work |
+|---|---|
+| Original Xbox, USA (NTSC-U), title ID 54540082 | Original Xbox PAL (Europe) or Japanese discs |
+| As the disc's files, or as a disc image: an Xbox file-system image (`.xiso`, as extract-xiso makes it) or a full disc dump (`.iso`) | Any other USA printing whose program differs from the first release (untested; refused if it differs) |
+| A dump whose `default.xbe` header was edited (region or media flags), as long as the program inside is unchanged | The PS2, PC, mobile, Xbox 360 / PS3 / PS4 re-releases, and the Definitive Edition |
+| | A `default.xbe` with patched code (trainers, other mods baked in): use `mods/` instead |
+
+**Check your copy before you copy it to the PS5.** On a PC with Python 3, run [`tools/check_dump.py`](tools/check_dump.py) on your disc image, the folder with your disc's files, or `default.xbe`:
+
+```sh
+python3 check_dump.py "San Andreas.iso"
+YES: the USA Original Xbox release (54540082): this port runs it
+```
+
+It runs the same check the PS5 title runs at every start: the title ID, then a SHA-256 over the program's code and data sections (`e8b4f02d1a6caeb22b9f1dc4a1a453d851ba5f0bce3249d7b4defbed77f24646`). The header is left out of that hash, so an edited header still passes. On the console, a refused copy is not installed, and the title says why (on the install screen, or in a notification).
+
+No game files come with this port. You need your own disc.
+
 ## What you need
 
 - **A jailbroken PS5 that runs homebrew apps from `/data/homebrew/`.** That means a homebrew setup that adds folder titles to the home screen (for example ShadowMountPlus), and a way to copy files to the console (FTP).
-- **A payload loader on port 9021 (etaHEN, elfldr or any other).** Recommended. With one, the install runs at the drive's full speed and the game starts by itself when it's done. Without one, the install is slower and you start the game again yourself.
-- **Your own copy of the game:** the **USA Original Xbox** release of *Grand Theft Auto: San Andreas* (title ID 54540082), as the disc's files or as a disc image (`.iso` / `.xiso`). No game files come with this port.
-- **Free space:** the installed game takes about 3.2 GB. An image needs that much free beside it while it installs, and can be deleted afterwards.
-
-### Which files work
-
-| | |
-|---|---|
-| Game | *Grand Theft Auto: San Andreas*, Original Xbox, USA (title ID `54540082`, the first release) |
-| `default.xbe` | 4,018,176 bytes; SHA-256 `acdbd59a373b57b74d213fb6da9e46d3e1e853c98c6af468de7cf2d9257ebf3b` |
-| Disc image | An Xbox file system image (`.xiso`, as extract-xiso makes it) or a full disc dump (`.iso`) |
-
-The title checks the game's code, not the whole file. A dump whose `default.xbe` header was edited (region or media flags) still works, as long as the code is this release's.
-
-These don't work:
-- The PAL or Japanese Xbox releases, or a later Xbox printing whose code differs.
-- The PS2, PC, mobile or Definitive Edition versions.
+- **A payload loader on port 9021 (etaHEN, elfldr or any other).** Recommended. With one, the install runs at the drive's full speed (about 30 seconds for the whole game on the console's internal drive) and the game starts by itself when it's done. Without one, the install is slower and you start the game again yourself.
+- **Your own copy of the game, the version [above](#which-version-of-the-game-you-need):** the USA Original Xbox release, as the disc's files or a disc image.
+- **Free space:** the installed game takes about 3 GB. An image needs that much free beside it while it installs, and can be deleted afterwards.
 
 ## Install
 
 1. Download `PPSA99540-<version>.zip` from the Releases page. Copy the `PPSA99540` folder from it to `/data/homebrew/` on your PS5.
-2. Put your game in `/data/homebrew/PPSA99540/dump/`, in one of these forms:
+2. Check your copy with `tools/check_dump.py` ([above](#which-version-of-the-game-you-need)). Then put it in `/data/homebrew/PPSA99540/dump/`, in one of these forms:
    - the disc's files (`default.xbe`, `data`, `models`, `audio`, ...), at the top of `dump/` or in one folder inside it;
    - the disc image, for example `dump/San Andreas.iso`.
 3. Start **San Andreas (Xbox recomp)** from the home screen. If it doesn't appear, ask your homebrew launcher to scan again.
