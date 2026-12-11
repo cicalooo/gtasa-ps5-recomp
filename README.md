@@ -4,6 +4,17 @@
 
 > **Early release.** The game plays from a new game through the early Los Santos missions on the developer's console. Expect rough edges, and see [Known issues](#known-issues).
 
+## Download
+
+**Current version: [0.2.0](https://github.com/cicalooo/gtasa-ps5-recomp/releases/tag/v0.2.0)**
+
+| File | |
+|---|---|
+| [`gtasa-ps5-0.2.0.elf`](https://github.com/cicalooo/gtasa-ps5-recomp/releases/download/v0.2.0/gtasa-ps5-0.2.0.elf) | The port: one payload to send to your payload loader ([install](#install)) |
+| [`check_dump.py`](https://github.com/cicalooo/gtasa-ps5-recomp/releases/download/v0.2.0/check_dump.py) | Checks on a PC that your game is the version the port needs ([which version](#which-version-of-the-game-you-need)) |
+
+[All releases](https://github.com/cicalooo/gtasa-ps5-recomp/releases). No game files come with the port: you need your own disc.
+
 ## What's in it
 
 - 60 fps (the Xbox ran at 30), with the physics that assumed 30 fps corrected. The pool and girlfriend minigames still run at 30.
@@ -31,7 +42,7 @@ The port runs that disc's own program, translated to PS5 code, so it needs exact
 | A dump whose `default.xbe` header was edited (region or media flags), as long as the program inside is unchanged | The PS2, PC, mobile, Xbox 360 / PS3 / PS4 re-releases, and the Definitive Edition |
 | | A `default.xbe` with patched code (trainers, other mods baked in): use `mods/` instead |
 
-**Check your copy before you copy it to the PS5.** On a PC with Python 3, run [`tools/check_dump.py`](tools/check_dump.py) on your disc image, the folder with your disc's files, or `default.xbe`:
+**Check your copy before you copy it to the PS5.** On a PC with Python 3, run [`check_dump.py`](https://github.com/cicalooo/gtasa-ps5-recomp/releases/download/v0.2.0/check_dump.py) (also in this repository as [`tools/check_dump.py`](tools/check_dump.py)) on your disc image, the folder with your disc's files, or `default.xbe`:
 
 ```sh
 python3 check_dump.py "San Andreas.iso"
@@ -55,7 +66,7 @@ No game files come with this port. You need your own disc.
 2. **Put your game where the payload looks for it.** On the PS5's internal drive that's `/data/gtasa/` (make the folder), or a `gtasa` folder at the top of a USB drive. Either form works:
    - the disc's files (`default.xbe`, `data`, `models`, `audio`, ...), in `gtasa/` itself or in one folder inside it;
    - the disc image, for example `gtasa/San Andreas.iso`.
-3. **Send `gtasa-ps5-<version>.elf`** from the Releases page to your payload loader (port 9021). It:
+3. **Send [`gtasa-ps5-0.2.0.elf`](#download)** to your payload loader (port 9021), with its web page or any payload sender. It:
    - installs the title in `/data/homebrew/PPSA99540/`;
    - installs the game at the drive's full speed (about 30 seconds from the internal drive), with notifications showing its progress. Files in `/data/gtasa/` are moved into the title; files on a USB drive are copied and left there; an image is unpacked and kept, and you can delete it afterwards;
    - waits for your homebrew launcher to put **San Andreas (Xbox recomp)** on the home screen;
@@ -67,7 +78,7 @@ Every start checks the installed game. If something is wrong, a notification say
 
 ### Updating
 
-Close the game, then send the new version's payload. It replaces the title's own files only. These stay:
+Close the game, then send the new version's payload. It replaces the title's own files only. Coming from 0.1.0 (the title folder copied by hand) works the same way. These stay:
 - the installed game (`Grand Theft Auto - San Andreas/`);
 - your saves and settings (`userdata/`);
 - your mods (`mods/`).
@@ -124,13 +135,13 @@ Put each mod in its own folder in `/data/homebrew/PPSA99540/mods/<name>/`, laid 
 
 ## Reporting a problem
 
-Say what you were doing, your settings, and whether a payload loader was running. The title writes its messages to the console's kernel log (klog). A klog viewer captures them.
+Say which version (it's in `/data/homebrew/PPSA99540/VERSION.txt`), what you were doing, and your settings. The title writes its messages to the console's kernel log (klog); a klog viewer captures them. For an install problem, add the payload's log, `/data/homebrew/PPSA99540/.installer/bundle.log`.
 
 ## Building from source
 
 Everything that builds the title is in this repository:
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) covers lifting the game's code from your own `default.xbe`, building for Linux and the PS5, and how the port works;
-- the installer payload is in [`ps5/payload/installer/`](ps5/payload/installer);
+- the release payload is in [`ps5/payload/bundle/`](ps5/payload/bundle), and the installer payload the title uses for a disc image in its `dump/` in [`ps5/payload/installer/`](ps5/payload/installer);
 - the PS5 layer is in [`ps5/`](ps5).
 
 Nothing from the game is stored here. Building needs your own `default.xbe`.
