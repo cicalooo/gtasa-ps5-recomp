@@ -58,7 +58,11 @@
 #include <sys/mount.h>
 #endif
 
+#ifdef BUNDLE_TITLE_ID                 /* (another, for a test on a console) */
+#define TITLE_ID   BUNDLE_TITLE_ID
+#else
 #define TITLE_ID   "PPSA99540"
+#endif
 #define GAME_NAME  "Grand Theft Auto - San Andreas"
 #define PATH_MAX_  1024
 #define MAGIC      "GTSABND1"
@@ -615,7 +619,12 @@ int main(void)
         notify("San Andreas: no game found.\nPut your own USA Xbox disc's files "
                "(default.xbe, data/, models/, ...) or its image (.iso) in /data/gtasa/ "
                "(or a gtasa folder on a USB drive), then send this payload again.");
+#if defined(BUNDLE_TEST_START_WITHOUT_GAME)  /* (a console test of the home screen and start) */
+        if (put_on_home_screen() == 0)
+            launch_title(TITLE_ID, g_title, log_line);
+#else
         put_on_home_screen();
+#endif
         return 0;
     }
     if (put_on_home_screen() != 0)

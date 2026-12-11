@@ -15,7 +15,7 @@ OUT ?= .
 ELF := $(OUT)/gtasa-ps5.elf
 SRC := bundle.c inflate.c ../../src/install.c ../common/launch.c
 HDR := inflate.h ../../src/install.h ../common/launch.h
-CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -I../../src -I../common
+CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -I../../src -I../common $(EXTRA_CFLAGS)
 LDLIBS := -lSceSystemService -lSceUserService
 
 all: $(ELF)

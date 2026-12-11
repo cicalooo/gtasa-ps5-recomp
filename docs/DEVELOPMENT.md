@@ -482,7 +482,11 @@ is), and when sent to the payload loader:
    so any launcher that scans `/data/homebrew` works and the payload depends on none;
 4. starts the title (`ps5/payload/common/launch.c`, as the installer payload does).
 
-It does nothing while the title runs. Its log is `.installer/bundle.log`.
+It does nothing while the title runs. Its log is `.installer/bundle.log`. For a test of the
+home-screen step on a console without touching the real title, build it under another
+title ID with `EXTRA_CFLAGS='-DBUNDLE_TITLE_ID=\"PPSA99549\" -DBUNDLE_TEST_START_WITHOUT_GAME'`
+from a title folder whose `param.json` carries that ID (2026-12-11: ShadowMountPlus took the
+scan request, the tile appeared 11 s later and the title started).
 `ps5/tests/bundle_test.sh <your dump>` tests it on the host (fresh, again, update, image,
 another drive, no game, wrong game, no launcher, sent twice, damaged).
 
